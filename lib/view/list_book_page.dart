@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 
 // Tuodaan aiemmin luodut palveluluokat ja lukunäkymät
 import '../data/indexed_book_scanner.dart';
+import '../util/backup_service.dart';
 import '../util/book_import_service.dart';
+import '../util/book_storage_service.dart';
 import '../util/book_tts_service.dart';
 import '../util/permission_helper.dart';
 import '../util/reading_position_service.dart';
@@ -14,6 +19,7 @@ import '../util/pdf_metadata_channel.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'pdf_page.dart';
 import 'epub_page.dart';
+import 'book_search_page.dart';
 import 'local_file_picker_page.dart';
 
 enum BookSortCriteria {
@@ -30,17 +36,14 @@ enum BookSortCriteria {
   const BookSortCriteria(this.label);
 }
 
-enum BookSearchScope {
-  all('Kaikki tiedot'),
-  title('Kirjan nimi'),
-  author('Kirjailija'),
-  publisher('Kustantaja'),
-  series('Sarja'),
-  tags('Tagit'),
-  year('Julkaisuvuosi');
+enum BookshelfStatusFilter {
+  all('Kaikki'),
+  inProgress('Kesken'),
+  favorites('Suosikit'),
+  finished('Luetut');
 
   final String label;
-  const BookSearchScope(this.label);
+  const BookshelfStatusFilter(this.label);
 }
 
 class ListBookPage extends StatefulWidget {
@@ -60,23 +63,190 @@ class _ListBookPageState extends State<ListBookPage> {
   StreamSubscription<BookScanEvent>? _scanSubscription;
   BookScanEvent? _activeScanEvent;
 
-  // Haku ja lajittelu
-  bool _hakuAuki = false;
-  String _hakusana = '';
-  final TextEditingController _searchController = TextEditingController();
+  // Lajittelu, lukutila-suodatus ja omat kokoelmat
   BookSortCriteria _selectedSort = BookSortCriteria.lastRead;
   bool _sortAscending = false;
-
-  // Hakukohteen valinta ja incase (kirjainkoosta riippumaton) tekstihaku
-  BookSearchScope _searchScope = BookSearchScope.all;
-  bool _caseSensitive = false; // oletuksena false = incase (kirjainkoosta riippumaton)
+  BookshelfStatusFilter _statusFilter = BookshelfStatusFilter.all;
+  String? _selectedCollection;
+  List<String> _omatKokoelmat = [];
+  static const String _collectionsPrefKey = 'user_book_collections_v1';
 
   @override
   void initState() {
     super.initState();
     BookImportService.instance.progressNotifier.addListener(_onImportProgressChanged);
     _scanSubscription = IndexedBookScanner.scanEvents.listen(_onBookScanEvent);
+    _lataaOmatKokoelmat();
     _kaynnistaAutomaattinenLataus();
+  }
+
+  Future<void> _lataaOmatKokoelmat() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_collectionsPrefKey) ?? [];
+      if (mounted) {
+        setState(() {
+          _omatKokoelmat = List<String>.from(saved);
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _tallennaOmatKokoelmat() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_collectionsPrefKey, _omatKokoelmat);
+    } catch (_) {}
+  }
+
+  List<String> _haeKaikkiKokoelmat() {
+    final Set<String> all = {..._omatKokoelmat};
+    for (final k in _kirjat) {
+      all.addAll(k.collections);
+    }
+    final list = all.where((s) => s.trim().isNotEmpty).toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  Future<void> _luoUusiKokoelmaDialogi() async {
+    final ctrl = TextEditingController();
+    final nimi = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Uusi kokoelma / hylly'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'Esim. Tekniikka, Romaanit...',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Peruuta')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Lisää'),
+          ),
+        ],
+      ),
+    );
+    Future.delayed(const Duration(milliseconds: 250), ctrl.dispose);
+    if (nimi != null && nimi.isNotEmpty && mounted) {
+      if (!_omatKokoelmat.contains(nimi)) {
+        setState(() {
+          _omatKokoelmat.add(nimi);
+          _selectedCollection = nimi;
+          _statusFilter = BookshelfStatusFilter.all;
+        });
+        await _tallennaOmatKokoelmat();
+      } else {
+        setState(() {
+          _selectedCollection = nimi;
+          _statusFilter = BookshelfStatusFilter.all;
+        });
+      }
+    }
+  }
+
+  Future<void> _vieVarmuuskopio() async {
+    try {
+      final jsonStr = await BookBackupService.luoVarmuuskopioJson(kirjat: _kirjat);
+      final now = DateTime.now();
+      String pad(int n) => n.toString().padLeft(2, '0');
+      final fileName =
+          'fepubreader_backup_${now.year}${pad(now.month)}${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}.json';
+
+      String? tallennettuPolku;
+      try {
+        final Uri? savedUri = await FilePicker.saveFile(
+          dialogTitle: 'Tallenna varmuuskopio (JSON)',
+          fileName: fileName,
+          mimeType: 'application/json',
+          bytes: Uint8List.fromList(utf8.encode(jsonStr)),
+        );
+        if (savedUri != null) {
+          tallennettuPolku = savedUri.toString();
+        }
+      } catch (_) {}
+
+      if (tallennettuPolku == null || tallennettuPolku.isEmpty) {
+        final filesDir = await IndexedBookScanner.haeSovelluksenFilesHakemisto();
+        final fallbackFile = File(p.join(filesDir.path, fileName));
+        await fallbackFile.writeAsString(jsonStr);
+        tallennettuPolku = fallbackFile.path;
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Varmuuskopio tallennettu: $tallennettuPolku'),
+            backgroundColor: Colors.green.shade700,
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: 'Kopioi JSON',
+              textColor: Colors.white,
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: jsonStr));
+              },
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Varmuuskopion vienti epäonnistui: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _palautaVarmuuskopio() async {
+    try {
+      final List<PlatformFile> files = await FilePicker.pickFiles(
+        dialogTitle: 'Valitse fepubreader-varmuuskopiotiedosto (.json)',
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (files.isEmpty) return;
+
+      final pickedPath = files.first.path;
+      if (pickedPath == null || pickedPath.isEmpty) return;
+      final jsonStr = await File(pickedPath).readAsString();
+
+      final tulos = await BookBackupService.palautaVarmuuskopioJson(jsonStr);
+      await _lataaOmatKokoelmat();
+      final paivitetty = await IndexedBookScanner.lueIndeksi();
+      if (mounted) {
+        setState(() {
+          _kirjat = paivitetty;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Varmuuskopio palautettu: ${tulos.booksUpdated} kirjaa, ${tulos.prefsCount} asetusta/lukukohtaa.',
+            ),
+            backgroundColor: Colors.green.shade700,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Varmuuskopion palautus epäonnistui: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
   }
 
   void _onBookScanEvent(BookScanEvent event) {
@@ -102,7 +272,6 @@ class _ListBookPageState extends State<ListBookPage> {
   void dispose() {
     _scanSubscription?.cancel();
     BookImportService.instance.progressNotifier.removeListener(_onImportProgressChanged);
-    _searchController.dispose();
     super.dispose();
   }
 
@@ -120,7 +289,9 @@ class _ListBookPageState extends State<ListBookPage> {
       });
     }
 
-    if (Platform.isAndroid && !await PermissionHelper.onkoTallennustilaOikeus()) {
+    if (Platform.isAndroid &&
+        !BookStorageService.instance.isSafMode &&
+        !await PermissionHelper.onkoTallennustilaOikeus()) {
       await PermissionHelper.pyydaTallennustilaOikeus();
     }
 
@@ -302,6 +473,17 @@ class _ListBookPageState extends State<ListBookPage> {
 
   // 1A. Tuonti paikallisesta tallennustilasta (sisäisen muistin selain + Valmis-painonappi)
   Future<void> _tuoPaikallisestaTallennustilasta({required bool isFolder}) async {
+    // Puhtaassa SAF-tilassa ilman laajaa levyoikeutta käytetään järjestelmän tiedostovalitsinta
+    if (Platform.isAndroid &&
+        BookStorageService.instance.isSafMode &&
+        !await PermissionHelper.onkoTallennustilaOikeus()) {
+      if (!mounted) return;
+      await _tuoGoogleDrivesta(isFolder: isFolder);
+      return;
+    }
+
+    if (!mounted) return;
+
     if (!isFolder) {
       final List<String>? selectedPaths = await Navigator.push<List<String>>(
         context,
@@ -516,6 +698,21 @@ class _ListBookPageState extends State<ListBookPage> {
     });
   }
 
+  /// Avaa erillisen metatietohakusivun. Jos käyttäjä avaa kirjan hakusivulta
+  /// pitkällä painalluksella, avataan kirja suoraan tästä niin, että kirjasta
+  /// poistuttaessa palataan normaalisti kirjahyllyyn.
+  Future<void> _avaaHakusivu() async {
+    final IndexedBook? valittuKirja = await Navigator.push<IndexedBook>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => BookSearchPage(kirjat: _kirjat),
+      ),
+    );
+    if (valittuKirja != null && mounted) {
+      await _avaaKirja(valittuKirja);
+    }
+  }
+
   void _naytaSkippedBooksSivu() {
     Navigator.push(
       context,
@@ -557,7 +754,7 @@ class _ListBookPageState extends State<ListBookPage> {
                 ],
               ),
               const Divider(),
-              // Hakemistotiedot
+              // Hakemistotiedot ja hybriditallennustila (SAF / Suoraluku)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
@@ -571,7 +768,15 @@ class _ListBookPageState extends State<ListBookPage> {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.folder, size: 18, color: Colors.blueGrey),
+                        Icon(
+                          BookStorageService.instance.isSafMode
+                              ? Icons.folder_special
+                              : Icons.folder,
+                          size: 18,
+                          color: BookStorageService.instance.isSafMode
+                              ? Colors.teal.shade700
+                              : Colors.blueGrey,
+                        ),
                         const SizedBox(width: 6),
                         const Text('Kirjakansio (/Books):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                         const Spacer(),
@@ -580,14 +785,105 @@ class _ListBookPageState extends State<ListBookPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      widget.directoryPath,
+                      BookStorageService.instance.activeLocationLabel.isNotEmpty
+                          ? BookStorageService.instance.activeLocationLabel
+                          : widget.directoryPath,
                       style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontFamily: 'monospace'),
+                    ),
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: BookStorageService.instance.isSafMode
+                            ? Colors.teal.shade50
+                            : Colors.blue.shade50,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: BookStorageService.instance.isSafMode
+                              ? Colors.teal.shade200
+                              : Colors.blue.shade200,
+                        ),
+                      ),
+                      child: Text(
+                        BookStorageService.instance.isSafMode
+                            ? 'Tila: SAF (Android-kansionvalitsin, API ${BookStorageService.instance.androidSdkInt})'
+                            : Platform.isAndroid
+                                ? 'Tila: Suoraluku levyltä (API ${BookStorageService.instance.androidSdkInt})'
+                                : 'Tila: Suoraluku levyltä',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: BookStorageService.instance.isSafMode
+                              ? Colors.teal.shade900
+                              : Colors.blue.shade900,
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '• Kirjatiedostot (.pdf, .epub): Sisäisen muistin /Books\n• Indeksi & kansikuvat: Ohjelman oma files-hakemisto',
+                      '• Kirjatiedostot (.pdf, .epub): Valittu kirjakansio (/Books)\n• Indeksi & kansikuvat: Ohjelman oma files-hakemisto',
                       style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
                     ),
+                    if (Platform.isAndroid) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.teal.shade700,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                            icon: const Icon(Icons.folder_open, size: 16),
+                            label: Text(
+                              BookStorageService.instance.isSafMode
+                                  ? 'Vaihda SAF-kansio'
+                                  : 'Valitse kansio (SAF)',
+                            ),
+                            onPressed: () async {
+                              final ok = await BookStorageService.instance.valitseSafKansio();
+                              if (!ctx.mounted) return;
+                              Navigator.pop(ctx);
+                              if (ok && mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('SAF-kirjakansio aktivoitu: ${BookStorageService.instance.activeLocationLabel}'),
+                                    backgroundColor: Colors.teal.shade700,
+                                  ),
+                                );
+                                _kaynnistaAutomaattinenLataus();
+                              }
+                            },
+                          ),
+                          if (BookStorageService.instance.isSafMode)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.blueGrey.shade800,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                textStyle: const TextStyle(fontSize: 12),
+                              ),
+                              icon: const Icon(Icons.sd_storage, size: 16),
+                              label: const Text('Käytä suoralukua (/Books)'),
+                              onPressed: () async {
+                                final ok = await BookStorageService.instance.vaihdaSuoralukuun();
+                                if (!ctx.mounted) return;
+                                Navigator.pop(ctx);
+                                if (ok && mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Vaihdettu suoralukuun (/Books).'),
+                                    ),
+                                  );
+                                  _kaynnistaAutomaattinenLataus();
+                                }
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -662,6 +958,74 @@ class _ListBookPageState extends State<ListBookPage> {
                             onPressed: () {
                               Navigator.pop(ctx);
                               _ajaMetatiedotUudelleen(pakotaKaikki: true);
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(),
+              // Toiminto 1b: Varmuuskopiointi ja palautus (JSON)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.green.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.green.shade200),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.backup, color: Colors.green.shade800, size: 20),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Varmuuskopiointi ja palautus (JSON)',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Vie tai palauta lukukohdat, TTS-kohdat, kirjanmerkit, yliviivaukset, muistiinpanot, kokoelmat ja mukautetut metatiedot yhtenä JSON-tiedostona.',
+                      style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade800),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.green.shade700,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            icon: const Icon(Icons.upload_file, size: 16),
+                            label: const Text('Vie JSON', style: TextStyle(fontSize: 12)),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _vieVarmuuskopio();
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.green.shade900,
+                              side: BorderSide(color: Colors.green.shade400),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            icon: const Icon(Icons.download, size: 16),
+                            label: const Text('Palauta JSON', style: TextStyle(fontSize: 12)),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _palautaVarmuuskopio();
                             },
                           ),
                         ),
@@ -766,38 +1130,54 @@ class _ListBookPageState extends State<ListBookPage> {
       if (vahvistettu != true) return;
     }
 
-    // 1. Varmistetaan tallennustilaoikeus (Kaikkien tiedostojen hallinta Androidissa)
-    final bool onOikeus = await PermissionHelper.pyydaTallennustilaOikeus();
+    // 1. Varmistetaan tallennustilaoikeus (SAF-lupa tai suoralukuoikeus)
+    final bool onOikeus = BookStorageService.instance.isSafMode
+        ? await BookStorageService.instance.onkoKirjakansioKaytettavissa()
+        : await PermissionHelper.pyydaTallennustilaOikeus();
     if (!onOikeus && mounted) {
-      final bool? avaa = await showDialog<bool>(
+      final String? valinta = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           icon: const Icon(Icons.folder_special, color: Colors.amber, size: 40),
           title: const Text('Käyttöoikeus tarvitaan', style: TextStyle(fontWeight: FontWeight.bold)),
           content: Text(
-            'Laitteen sisäisen muistin hakemiston (${widget.directoryPath}) lukeminen vaatii '
-            'kaikkien tiedostojen hallintaoikeuden.\n\n'
-            'Salli oikeus avautuvasta asetussivusta, jotta kirjat voidaan ladata hyllyyn.',
+            'Kirjakansion (${widget.directoryPath}) lukeminen vaatii joko '
+            'SAF-kansionvalinnan (suositeltu Android 11+) tai laitteen tallennustilaoikeuden.',
             style: const TextStyle(fontSize: 13),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+              onPressed: () => Navigator.pop(ctx, 'cancel'),
               child: const Text('Peruuta'),
             ),
-            ElevatedButton.icon(
+            if (Platform.isAndroid)
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.teal.shade700,
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.folder_open, size: 18),
+                label: const Text('Valitse kansio (SAF)'),
+                onPressed: () => Navigator.pop(ctx, 'saf'),
+              ),
+            OutlinedButton.icon(
               icon: const Icon(Icons.settings, size: 18),
               label: const Text('Avaa asetukset'),
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: () => Navigator.pop(ctx, 'settings'),
             ),
           ],
         ),
       );
 
-      if (avaa == true) {
+      if (valinta == 'saf') {
+        final safOk = await BookStorageService.instance.valitseSafKansio();
+        if (!safOk) return;
+      } else if (valinta == 'settings') {
         await openAppSettings();
+        return;
+      } else {
+        return;
       }
-      return;
     }
 
     if (!mounted) return;
@@ -1115,6 +1495,10 @@ class _ListBookPageState extends State<ListBookPage> {
     final seriesCtrl = TextEditingController(text: kirja.series);
     final seriesNumCtrl = TextEditingController(text: kirja.seriesNumber);
     final tagsCtrl = TextEditingController(text: kirja.tags.join(', '));
+    bool onSuosikki = kirja.isFavorite;
+    bool onLuettu = kirja.isFinished;
+    final Set<String> valitutKokoelmat = Set<String>.from(kirja.collections);
+    final List<String> kaikkiKokoelmat = _haeKaikkiKokoelmat();
     bool erikoiskyselyKaynnissa = false;
     String? erikoiskyselyStatus;
 
@@ -1190,7 +1574,8 @@ class _ListBookPageState extends State<ListBookPage> {
                                     setDialogState(() {
                                       erikoiskyselyKaynnissa = false;
                                       final tallennusInfo = res.savedToPdf ? ' (Tallennettu PDF-tiedostoon)' : '';
-                                      erikoiskyselyStatus = 'Tunnistettu merkistö: ${res.detectedCharset}$tallennusInfo';
+                                      final kieliInfo = res.language.isNotEmpty ? ' • Kieli: ${res.language.toUpperCase()}' : '';
+                                      erikoiskyselyStatus = 'Tunnistettu merkistö: ${res.detectedCharset}$kieliInfo$tallennusInfo';
                                     });
                                   } else {
                                     setDialogState(() {
@@ -1285,6 +1670,73 @@ class _ListBookPageState extends State<ListBookPage> {
                   labelText: 'Tagit (erottele pilkulla)',
                   prefixIcon: Icons.label,
                 ),
+                const SizedBox(height: 10),
+                const Divider(),
+                Row(
+                  children: [
+                    Expanded(
+                      child: CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Suosikki', style: TextStyle(fontSize: 12.5)),
+                        secondary: Icon(
+                          onSuosikki ? Icons.star : Icons.star_border,
+                          color: Colors.amber.shade700,
+                          size: 20,
+                        ),
+                        value: onSuosikki,
+                        onChanged: (v) => setDialogState(() => onSuosikki = v ?? false),
+                      ),
+                    ),
+                    Expanded(
+                      child: CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Luettu', style: TextStyle(fontSize: 12.5)),
+                        secondary: Icon(
+                          onLuettu ? Icons.check_circle : Icons.check_circle_outline,
+                          color: Colors.green.shade700,
+                          size: 20,
+                        ),
+                        value: onLuettu,
+                        onChanged: (v) => setDialogState(() => onLuettu = v ?? false),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Kokoelmat / Hyllyt:',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                if (kaikkiKokoelmat.isEmpty)
+                  Text(
+                    'Luo kokoelmia kirjahyllyn "+ Kokoelma" -napilla.',
+                    style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                  )
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: kaikkiKokoelmat.map((kol) {
+                      final selected = valitutKokoelmat.contains(kol);
+                      return FilterChip(
+                        label: Text(kol, style: const TextStyle(fontSize: 11.5)),
+                        selected: selected,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (sel) {
+                          setDialogState(() {
+                            if (sel) {
+                              valitutKokoelmat.add(kol);
+                            } else {
+                              valitutKokoelmat.remove(kol);
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
               ],
             ),
           ),
@@ -1325,13 +1777,14 @@ class _ListBookPageState extends State<ListBookPage> {
           .map((t) => t.trim())
           .where((t) => t.isNotEmpty)
           .toList();
+      kirja.isFavorite = onSuosikki;
+      kirja.isFinished = onLuettu;
+      kirja.collections = valitutKokoelmat.toList();
       kirja.hasCustomMetadata = true;
-      try {
-        final f = File(kirja.path);
-        if (f.existsSync()) {
-          kirja.fileModifiedTimestamp = f.lastModifiedSync().millisecondsSinceEpoch;
-        }
-      } catch (_) {}
+      final int mtime = await BookStorageService.instance.haeMuokkausaika(kirja.path);
+      if (mtime > 0) {
+        kirja.fileModifiedTimestamp = mtime;
+      }
 
       await IndexedBookScanner.paivitaKirjanTiedot(kirja);
       if (mounted) {
@@ -1358,95 +1811,29 @@ class _ListBookPageState extends State<ListBookPage> {
     });
   }
 
-  // Osa-arvon haku keskeltä arvoa ja incase (case-insensitive) tekstihaku
-  static bool _tasmaaOsaArvo(String kohdeTeksti, String hakusana, bool caseSensitive) {
-    if (hakusana.isEmpty) return true;
-    if (kohdeTeksti.isEmpty) return false;
-
-    if (caseSensitive) {
-      // Tarkka osamerkkijonotäsmäys keskeltä
-      return kohdeTeksti.contains(hakusana);
-    } else {
-      // Incase (kirjainkoosta riippumaton) täsmäys keskeltä
-      final kohdeLower = kohdeTeksti.toLowerCase();
-      final hakuLower = hakusana.toLowerCase();
-
-      // 1. Suora case-insensitive osamerkkijono
-      if (kohdeLower.contains(hakuLower)) return true;
-
-      // 2. Ääkkös- ja aksenttineutraali vertailu (esim. "linna" tai "vaino" löytää "Väinö Linna")
-      String normalisoi(String s) => s
-          .replaceAll('ä', 'a')
-          .replaceAll('å', 'a')
-          .replaceAll('ö', 'o')
-          .replaceAll('é', 'e')
-          .replaceAll('è', 'e')
-          .replaceAll('ü', 'u');
-
-      return normalisoi(kohdeLower).contains(normalisoi(hakuLower));
-    }
-  }
-
-  // Tarkistaa täsmääkö kirja hakusanoihin ja valittuun kenttään
-  bool _kirjaTasmaa(IndexedBook k, List<String> hakusanat) {
-    if (hakusanat.isEmpty) return true;
-
-    // Haetaan kentät valitun BookSearchScope-kohteen mukaan
-    List<String> kentat;
-    switch (_searchScope) {
-      case BookSearchScope.title:
-        kentat = [k.title];
-        break;
-      case BookSearchScope.author:
-        kentat = [k.author];
-        break;
-      case BookSearchScope.publisher:
-        kentat = [k.publisher];
-        break;
-      case BookSearchScope.series:
-        kentat = [k.series, k.seriesNumber];
-        break;
-      case BookSearchScope.tags:
-        kentat = k.tags;
-        break;
-      case BookSearchScope.year:
-        kentat = [
-          if (k.publishYear > 0) k.publishYear.toString(),
-          if (k.publishDateText.isNotEmpty && k.publishDateText != 'Tuntematon') k.publishDateText,
-        ];
-        break;
-      case BookSearchScope.all:
-        kentat = [
-          k.title,
-          k.author,
-          k.publisher,
-          k.series,
-          k.seriesNumber,
-          if (k.publishYear > 0) k.publishYear.toString(),
-          if (k.publishDateText.isNotEmpty && k.publishDateText != 'Tuntematon') k.publishDateText,
-          ...k.tags,
-        ];
-        break;
-    }
-
-    // Jokaisen syötetyn hakutermin täytyy löytyä osa-arvona (keskeltä) jostain tarkasteltavasta kentästä
-    return hakusanat.every((termi) {
-      return kentat.any((kentta) => _tasmaaOsaArvo(kentta, termi, _caseSensitive));
-    });
-  }
-
-  // Haun ja lajittelun logiikka
+  // Suodatus (lukutila + kokoelmat) ja lajittelu
   List<IndexedBook> _haeSuodatetutJaLajitellutKirjat() {
-    final hakusanat = _hakusana
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((t) => t.isNotEmpty)
-        .toList();
+    List<IndexedBook> lista = List<IndexedBook>.from(_kirjat);
 
-    // 1. Suodatus: haku valitun kohteen tai kaikkien arvojen osa-arvon mukaan
-    List<IndexedBook> lista = _kirjat.where((k) => _kirjaTasmaa(k, hakusanat)).toList();
+    if (_selectedCollection != null) {
+      lista = lista.where((k) => k.collections.contains(_selectedCollection)).toList();
+    } else {
+      switch (_statusFilter) {
+        case BookshelfStatusFilter.all:
+          break;
+        case BookshelfStatusFilter.inProgress:
+          lista = lista.where((k) => k.isInProgress).toList();
+          break;
+        case BookshelfStatusFilter.favorites:
+          lista = lista.where((k) => k.isFavorite).toList();
+          break;
+        case BookshelfStatusFilter.finished:
+          lista = lista.where((k) => k.isFinished).toList();
+          break;
+      }
+    }
 
-    // 2. Lajittelu kriteerin mukaan
+    // Lajittelu kriteerin mukaan
     lista.sort((a, b) {
       int cmp = 0;
       switch (_selectedSort) {
@@ -1678,42 +2065,14 @@ class _ListBookPageState extends State<ListBookPage> {
     final suodatetutKirjat = _haeSuodatetutJaLajitellutKirjat();
 
     final onkoOletusLajittelu = _selectedSort == BookSortCriteria.lastRead && !_sortAscending;
-    final viimeisin = (onkoOletusLajittelu && _hakusana.isEmpty && suodatetutKirjat.isNotEmpty && suodatetutKirjat.first.lastReadTimestamp > 0)
+    final viimeisin = (onkoOletusLajittelu && suodatetutKirjat.isNotEmpty && suodatetutKirjat.first.lastReadTimestamp > 0)
         ? suodatetutKirjat.first
         : null;
     final muutKirjat = viimeisin != null ? suodatetutKirjat.skip(1).toList() : suodatetutKirjat;
 
     return Scaffold(
       appBar: AppBar(
-        title: _hakuAuki
-            ? TextField(
-                controller: _searchController,
-                autofocus: true,
-                style: const TextStyle(color: Colors.white, fontSize: 16),
-                decoration: InputDecoration(
-                  hintText: 'Hae ${_searchScope.label.toLowerCase()} (osa-arvo)...',
-                  hintStyle: const TextStyle(color: Colors.white70),
-                  border: InputBorder.none,
-                ),
-                onChanged: (val) {
-                  setState(() {
-                    _hakusana = val;
-                  });
-                },
-              )
-            : const Text('Kirjahylly'),
-        leading: _hakuAuki
-            ? IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () {
-                  setState(() {
-                    _hakuAuki = false;
-                    _searchController.clear();
-                    _hakusana = '';
-                  });
-                },
-              )
-            : null,
+        title: const Text('Kirjahylly'),
         backgroundColor: Colors.blueAccent,
         bottom: _skannaaTaustalla
             ? const PreferredSize(
@@ -1725,113 +2084,69 @@ class _ListBookPageState extends State<ListBookPage> {
               )
             : null,
         actions: [
-          if (_hakuAuki) ...[
-            // Incase / Case-sensitive -tekstihakukytkin
-            IconButton(
-              icon: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                decoration: BoxDecoration(
-                  color: _caseSensitive ? Colors.amberAccent : Colors.white24,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  'Aa',
-                  style: TextStyle(
-                    color: _caseSensitive ? Colors.black87 : Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-              tooltip: _caseSensitive
-                  ? 'Kirjainkoolla on väliä (Case-sensitive)'
-                  : 'Incase: Kirjainkoosta riippumaton tekstihaku',
-              onPressed: () {
-                setState(() {
-                  _caseSensitive = !_caseSensitive;
-                });
-              },
+          IconButton(
+            icon: const Icon(Icons.search, color: Colors.black),
+            tooltip: 'Hae kirjoista metatiedoilla',
+            onPressed: _avaaHakusivu,
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.white10,
+              shape: const CircleBorder(),
             ),
-            if (_hakusana.isNotEmpty)
-              IconButton(
-                icon: const Icon(Icons.clear, color: Colors.white),
-                tooltip: 'Tyhjennä hakukenttä',
-                onPressed: () {
-                  setState(() {
-                    _searchController.clear();
-                    _hakusana = '';
-                  });
-                },
-              ),
-          ] else ...[
-            IconButton(
-              icon: const Icon(Icons.search, color: Colors.black),
-              tooltip: 'Hae kirjoja',
-              onPressed: () {
-                setState(() {
-                  _hakuAuki = true;
-                });
-              },
+          ),
+          const SizedBox(width: 4),
+          Tooltip(
+            message: 'Kirjojen polku: ${widget.directoryPath}',
+            child: IconButton(
+              icon: const Icon(Icons.folder_open, color: Colors.black),
+              onPressed: () {},
               style: IconButton.styleFrom(
                 backgroundColor: Colors.white10,
                 shape: const CircleBorder(),
               ),
             ),
-            const SizedBox(width: 4),
-            Tooltip(
-              message: 'Kirjojen polku: ${widget.directoryPath}',
-              child: IconButton(
-                icon: const Icon(Icons.folder_open, color: Colors.black),
-                onPressed: () {},
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.white10,
-                  shape: const CircleBorder(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 4),
-            if (_skippedBooks.isNotEmpty)
-              IconButton(
-                icon: const Icon(Icons.history, color: Colors.black),
-                tooltip: 'Ohitetut tiedostot',
-                onPressed: _naytaSkippedBooksSivu,
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.white10,
-                  shape: const CircleBorder(),
-                ),
-              ),
-            const SizedBox(width: 4),
+          ),
+          const SizedBox(width: 4),
+          if (_skippedBooks.isNotEmpty)
             IconButton(
-              icon: const Icon(Icons.add, color: Colors.black),
-              tooltip: 'Tuo kirjoja (.pdf / .epub)',
-              onPressed: _lisaaUusiaKirjoja,
+              icon: const Icon(Icons.history, color: Colors.black),
+              tooltip: 'Ohitetut tiedostot',
+              onPressed: _naytaSkippedBooksSivu,
               style: IconButton.styleFrom(
                 backgroundColor: Colors.white10,
                 shape: const CircleBorder(),
               ),
             ),
-            const SizedBox(width: 4),
-            IconButton(
-              icon: const Icon(Icons.refresh, color: Colors.black),
-              tooltip: 'Päivitä kirjahylly',
-              onPressed: () => _kaynnistaAutomaattinenLataus(),
-              style: IconButton.styleFrom(
-                backgroundColor: Colors.white10,
-                shape: const CircleBorder(),
-              ),
+          const SizedBox(width: 4),
+          IconButton(
+            icon: const Icon(Icons.add, color: Colors.black),
+            tooltip: 'Tuo kirjoja (.pdf / .epub)',
+            onPressed: _lisaaUusiaKirjoja,
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.white10,
+              shape: const CircleBorder(),
             ),
-            const SizedBox(width: 4),
-            IconButton(
-              icon: const Icon(Icons.settings, color: Colors.black),
-              tooltip: 'Asetukset ja ylläpito',
-              onPressed: _avaaAsetukset,
-              style: IconButton.styleFrom(
-                backgroundColor: Colors.white10,
-                shape: const CircleBorder(),
-              ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            icon: const Icon(Icons.refresh, color: Colors.black),
+            tooltip: 'Päivitä kirjahylly',
+            onPressed: () => _kaynnistaAutomaattinenLataus(),
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.white10,
+              shape: const CircleBorder(),
             ),
-            const SizedBox(width: 8),
-          ],
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            icon: const Icon(Icons.settings, color: Colors.black),
+            tooltip: 'Asetukset ja ylläpito',
+            onPressed: _avaaAsetukset,
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.white10,
+              shape: const CircleBorder(),
+            ),
+          ),
+          const SizedBox(width: 8),
         ],
       ),
       body: _ladataanAluksi
@@ -1839,45 +2154,82 @@ class _ListBookPageState extends State<ListBookPage> {
           : Column(
               children: [
                 _buildImportProgressBanner(),
-                // Hakukohteen valintapalkki (kun haku on auki)
-                if (_hakuAuki)
-                  Container(
-                    color: Colors.blue.shade50,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          const Text(
-                            'Kohde: ',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.blueGrey),
-                          ),
-                          ...BookSearchScope.values.map((scope) {
-                            final isSelected = _searchScope == scope;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 6.0),
-                              child: ChoiceChip(
-                                label: Text(scope.label, style: const TextStyle(fontSize: 11)),
-                                selected: isSelected,
-                                selectedColor: Colors.blueAccent,
-                                labelStyle: TextStyle(
-                                  color: isSelected ? Colors.white : Colors.black87,
+
+                // Lukutila- ja kokoelmasuodattimet (Kaikki / Kesken / Suosikit / Luetut + Omat kokoelmat)
+                Container(
+                  color: Colors.blue.shade50.withValues(alpha: 0.65),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ...BookshelfStatusFilter.values.map((filter) {
+                          final isSelected =
+                              _selectedCollection == null && _statusFilter == filter;
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 6.0),
+                            child: ChoiceChip(
+                              visualDensity: VisualDensity.compact,
+                              label: Text(
+                                filter.label,
+                                style: TextStyle(
+                                  fontSize: 11.5,
                                   fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                  color: isSelected ? Colors.white : Colors.black87,
                                 ),
-                                onSelected: (selected) {
-                                  if (selected) {
-                                    setState(() {
-                                      _searchScope = scope;
-                                    });
-                                  }
-                                },
                               ),
-                            );
-                          }),
-                        ],
-                      ),
+                              selected: isSelected,
+                              selectedColor: Colors.blueAccent,
+                              onSelected: (_) {
+                                setState(() {
+                                  _selectedCollection = null;
+                                  _statusFilter = filter;
+                                });
+                              },
+                            ),
+                          );
+                        }),
+                        ..._haeKaikkiKokoelmat().map((kol) {
+                          final isSelected = _selectedCollection == kol;
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 6.0),
+                            child: ChoiceChip(
+                              visualDensity: VisualDensity.compact,
+                              avatar: Icon(
+                                Icons.folder_special,
+                                size: 14,
+                                color: isSelected ? Colors.white : Colors.teal.shade700,
+                              ),
+                              label: Text(
+                                kol,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                  color: isSelected ? Colors.white : Colors.teal.shade900,
+                                ),
+                              ),
+                              selected: isSelected,
+                              selectedColor: Colors.teal.shade700,
+                              onSelected: (_) {
+                                setState(() {
+                                  _selectedCollection = isSelected ? null : kol;
+                                  _statusFilter = BookshelfStatusFilter.all;
+                                });
+                              },
+                            ),
+                          );
+                        }),
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(Icons.create_new_folder_outlined, size: 15, color: Colors.blue.shade800),
+                          label: const Text('+ Kokoelma', style: TextStyle(fontSize: 11.5)),
+                          backgroundColor: Colors.white,
+                          onPressed: _luoUusiKokoelmaDialogi,
+                        ),
+                      ],
                     ),
                   ),
+                ),
 
                 // Lajittelupalkki (Scrollattavat valintasirut ja suuntapainike)
                 Container(
@@ -1945,47 +2297,13 @@ class _ListBookPageState extends State<ListBookPage> {
                   ),
                 ),
 
-                // Hakusanasta ilmoittava infopalkki
-                if (_hakusana.isNotEmpty)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    color: Colors.blue.shade50,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Hakutulos: ${suodatetutKirjat.length} kpl (haku: "$_hakusana" • ${_searchScope.label} • ${_caseSensitive ? "tarkka kirjainkoko" : "incase"})',
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                        GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              _searchController.clear();
-                              _hakusana = '';
-                            });
-                          },
-                          child: const Text(
-                            'Tyhjennä',
-                            style: TextStyle(fontSize: 13, color: Colors.blue, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
                 // Kirjalistaus
                 Expanded(
                   child: suodatetutKirjat.isEmpty
-                      ? Center(
+                      ? const Center(
                           child: Text(
-                            _hakusana.isEmpty
-                                ? 'Hakemisto on tyhjä.'
-                                : 'Hakusanalla "$_hakusana" ei löytynyt kirjoja (${_searchScope.label}).',
-                            style: const TextStyle(fontSize: 15, color: Colors.grey),
+                            'Hakemisto on tyhjä.',
+                            style: TextStyle(fontSize: 15, color: Colors.grey),
                           ),
                         )
                       : CustomScrollView(
@@ -2176,27 +2494,70 @@ class _ListBookPageState extends State<ListBookPage> {
                               style: TextStyle(fontSize: 8.5, color: Colors.teal.shade800, fontStyle: FontStyle.italic),
                             ),
 
-                          // Alarivi: Lukukohta
-                          if (kirja.lastReadTimestamp > 0)
-                            Text(
-                              kirja.isPdf
-                                  ? 'Kohta: sivu ${kirja.lastReadPage}'
-                                  : 'Kohta: luku ${kirja.lastReadPage}',
-                              style: TextStyle(
-                                fontSize: 9.0,
-                                color: Colors.teal.shade700,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            )
-                          else if (kirja.tags.isNotEmpty)
-                            Text(
-                              kirja.tags.take(2).join(', '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 8.5, color: Colors.teal.shade800, fontStyle: FontStyle.italic),
-                            )
-                          else
-                            const SizedBox.shrink(),
+                          // Alarivi: Lukukohta + edistymispalkki + suosikki/luettu-merkki
+                          Builder(builder: (context) {
+                            final double? ratio = kirja.progressRatio;
+                            final int? pct = ratio != null ? (ratio * 100).round() : null;
+                            final String sivuTeksti = kirja.isFinished
+                                ? 'Luettu (100%)'
+                                : (kirja.lastReadTimestamp > 0
+                                    ? (kirja.totalPages > 0
+                                        ? '${kirja.isPdf ? "S." : "Luku"} ${kirja.lastReadPage}/${kirja.totalPages} ($pct%)'
+                                        : '${kirja.isPdf ? "Kohta: sivu" : "Kohta: luku"} ${kirja.lastReadPage}')
+                                    : (kirja.totalPages > 0
+                                        ? '${kirja.totalPages} ${kirja.isPdf ? "sivua" : "lukua"}'
+                                        : ''));
+
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (kirja.isFavorite)
+                                      Padding(
+                                        padding: const EdgeInsets.only(right: 3),
+                                        child: Icon(Icons.star, size: 12, color: Colors.amber.shade700),
+                                      ),
+                                    if (kirja.isFinished)
+                                      Padding(
+                                        padding: const EdgeInsets.only(right: 3),
+                                        child: Icon(Icons.check_circle, size: 12, color: Colors.green.shade700),
+                                      ),
+                                    if (sivuTeksti.isNotEmpty)
+                                      Expanded(
+                                        child: Text(
+                                          sivuTeksti,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 9.0,
+                                            color: kirja.isFinished
+                                                ? Colors.green.shade800
+                                                : Colors.teal.shade700,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                if (ratio != null && (kirja.lastReadTimestamp > 0 || kirja.isFinished)) ...[
+                                  const SizedBox(height: 2),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(2),
+                                    child: LinearProgressIndicator(
+                                      value: ratio,
+                                      minHeight: 3,
+                                      backgroundColor: Colors.grey.shade200,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        kirja.isFinished ? Colors.green : Colors.blueAccent,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            );
+                          }),
                         ],
                       ),
                     ),

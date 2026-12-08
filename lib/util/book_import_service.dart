@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import '../data/indexed_book_scanner.dart';
+import 'book_storage_service.dart';
 import 'mobi_to_epub_converter.dart';
 import 'screen_wake_helper.dart';
 import 'text_encoding_helper.dart';
@@ -108,10 +110,12 @@ class BookImportService {
 
     await ScreenWakeHelper.asetaNayttoPaalle(true);
     try {
-      // Varmistetaan että kohdehakemisto on olemassa
-      final kohdeDir = Directory(kohdeHakemisto);
-      if (!await kohdeDir.exists()) {
-        await kohdeDir.create(recursive: true);
+      // Varmistetaan että kohdehakemisto on olemassa (suoraluvussa)
+      if (!BookStorageService.instance.isSafMode) {
+        final kohdeDir = Directory(kohdeHakemisto);
+        if (!await kohdeDir.exists()) {
+          await kohdeDir.create(recursive: true);
+        }
       }
 
       // Haetaan nykyiset kirjat duplikaattitarkistusta varten
@@ -128,10 +132,8 @@ class BookImportService {
         final bool onMobi = MobiToEpubConverter.onkoMobiTiedosto(lahdePolku);
         final fileName = p.basename(lahdePolku);
         final nimiIlmanPaatetta = TextEncodingHelper.korjaaMerkistovirheet(p.basenameWithoutExtension(fileName));
-        // Jos tiedosto on MOBI, kohdetiedosto tallennetaan suoraan EPUB-muodossa
-        final kohdePolku = onMobi
-            ? p.join(kohdeHakemisto, '$nimiIlmanPaatetta.epub')
-            : p.join(kohdeHakemisto, fileName);
+        final String kohdeTiedostonimi = onMobi ? '$nimiIlmanPaatetta.epub' : fileName;
+        final kohdePolku = p.join(kohdeHakemisto, kohdeTiedostonimi);
 
         progressNotifier.value = BookImportProgress(
           phase: ImportPhase.copying,
@@ -149,6 +151,7 @@ class BookImportService {
         // Duplikaattitarkistus kirjastosta
         final bool onJoListalla = vertailuKirjat.any((k) =>
             k.path == kohdePolku ||
+            BookStorageService.puraTiedostonimi(k.path).toLowerCase() == kohdeTiedostonimi.toLowerCase() ||
             k.title.toLowerCase() == nimiIlmanPaatetta.toLowerCase());
 
         if (onJoListalla) {
@@ -156,22 +159,54 @@ class BookImportService {
           continue;
         }
 
-        // Duplikaattitarkistus levyltä
-        final File kohdeTiedosto = File(kohdePolku);
-        if (await kohdeTiedosto.exists()) {
+        // Duplikaattitarkistus kohteesta (SAF tai suoraluku)
+        final String? olemassa = await BookStorageService.instance.etsiKirjaNimella(
+          kohdeTiedostonimi,
+          suoraPolkuOverride: kohdeHakemisto,
+        );
+        if (olemassa != null) {
           skipped.add(SkippedBook(nimiIlmanPaatetta, 'Tiedosto on jo olemassa'));
           continue;
         }
 
-        // Fyysinen käsittely: MOBI muunnetaan suoraan EPUBiksi, muut kopioidaan
+        // Fyysinen käsittely: MOBI muunnetaan ensin EPUBiksi, muut kopioidaan atomisesti (.part -> lopullinen)
         try {
           if (onMobi) {
-            await MobiToEpubConverter.muunnaEpubiksi(
-              File(lahdePolku),
-              kohdeEpubPolku: kohdePolku,
-            );
+            if (BookStorageService.instance.isSafMode) {
+              final tempDir = await getTemporaryDirectory();
+              final tempEpub = p.join(
+                tempDir.path,
+                'import_${DateTime.now().millisecondsSinceEpoch}_$kohdeTiedostonimi',
+              );
+              try {
+                await MobiToEpubConverter.muunnaEpubiksi(
+                  File(lahdePolku),
+                  kohdeEpubPolku: tempEpub,
+                );
+                await BookStorageService.instance.kirjoitaTiedostoPolusta(
+                  tempEpub,
+                  kohdeTiedostonimi,
+                );
+              } finally {
+                final f = File(tempEpub);
+                if (await f.exists()) {
+                  try {
+                    await f.delete();
+                  } catch (_) {}
+                }
+              }
+            } else {
+              await MobiToEpubConverter.muunnaEpubiksi(
+                File(lahdePolku),
+                kohdeEpubPolku: kohdePolku,
+              );
+            }
           } else {
-            await File(lahdePolku).copy(kohdePolku);
+            await BookStorageService.instance.kirjoitaTiedostoPolusta(
+              lahdePolku,
+              kohdeTiedostonimi,
+              suoraPolkuOverride: kohdeHakemisto,
+            );
           }
           lisatytMaara++;
         } catch (e) {

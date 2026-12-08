@@ -1,9 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html_parser;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'book_storage_service.dart';
 import 'text_encoding_helper.dart';
 
 enum BookTtsState { idle, playing, paused }
@@ -47,14 +52,67 @@ const List<TtsLanguage> tuetutTtsKielet = [
 /// taulukoiden ja kuvien tunnistusta, pause/jatka-tilojen hallintaa (jatkaa lauseen alusta),
 /// puhenopeuden säätöä, lukukohdan muistamista sekä sanakohtaista edistymistä.
 class BookTtsService {
-  BookTtsService({this.onWordSpoken, this.onProgressRatio, this.onPageFinished}) {
+  static const MethodChannel _ttsSettingsChannel =
+      MethodChannel('com.metait.fepubreader/tts_settings');
+  static const MethodChannel _ttsMediaChannel =
+      MethodChannel('com.metait.fepubreader/tts_media');
+  static bool _mediaHandlerRegistered = false;
+
+  static BookTtsService? _activeInstance;
+  static FlutterTts? _sharedFlutterTts;
+  static bool _sharedHandlersRegistered = false;
+  static List<Map<String, String>>? _cachedVoices;
+  static DateTime? _ignoreCancelUntil;
+
+  /// Kaikki BookTtsService-instanssit (myös 2-näkymän tilan 1. ja 2. näkymä) jakavat
+  /// YHDEN FlutterTts-instanssin. FlutterTts rekisteröi MethodChannel('flutter_tts')-
+  /// kuuntelijan vain konstruktorissaan, joten toisen FlutterTts()-olion luonti ylikirjoittaisi
+  /// kanavan ja hukkuisi kaikki speak.onStart / speak.onProgress / speak.onComplete -tapahtumat.
+  static FlutterTts get _sharedTts {
+    if (_sharedFlutterTts == null) {
+      _sharedFlutterTts = FlutterTts();
+      _rekisteroiJaetutHandlerit();
+    } else if (!_sharedHandlersRegistered) {
+      _rekisteroiJaetutHandlerit();
+    }
+    return _sharedFlutterTts!;
+  }
+
+  /// Nollaa välimuistetut laitteen TTS-äänet (kutsutaan esim. palattaessa Androidin TTS-asetuksista).
+  static void nollaaAaniValimuisti() {
+    _cachedVoices = null;
+  }
+
+  /// Nollaa puuttuvien kielipakettien ilmoitusmuistin tältä instanssilta.
+  void nollaaPuuttuvatKieliIlmoitukset() {
+    _ilmoitetutPuuttuvatKielet.clear();
+  }
+
+  BookTtsService({
+    this.storageKeySuffix = '',
+    this.onWordSpoken,
+    this.onProgressRatio,
+    this.onPageFinished,
+    this.onError,
+    this.onMissingLanguagePack,
+    this.onSleepTimerTriggered,
+  }) {
+    _activeInstance ??= this;
     _initFuture = _initTts();
+    _rekisteroiMediaOhjain();
+    stateNotifier.addListener(_paivitaMediaSession);
     speechRateNotifier.addListener(_onGlobalSpeechRateChanged);
   }
 
-  final FlutterTts _flutterTts = FlutterTts();
+  /// Valinnainen tallennusavaimen pääte (esim. 'view2' 2-näkymän alemmalle TTS-instanssille).
+  final String storageKeySuffix;
+
+  FlutterTts get _flutterTts => _sharedTts;
   final ValueNotifier<BookTtsState> stateNotifier = ValueNotifier(BookTtsState.idle);
   final ValueNotifier<String> currentWordNotifier = ValueNotifier('');
+  final ValueNotifier<double> progressNotifier = ValueNotifier(0.0);
+  final ValueNotifier<Duration?> sleepTimerRemainingNotifier = ValueNotifier(null);
+  final ValueNotifier<bool> sleepAtEndOfChapterNotifier = ValueNotifier(false);
 
   /// Globaali puhenopeuden tila (0.2 .. 1.0, jossa 0.5 = 1.0x normaalinopeus Androidissa).
   static const String _speechRatePrefKey = 'tts_speech_rate_global';
@@ -63,11 +121,23 @@ class BookTtsService {
 
   late final Future<void> _initFuture;
   bool _isInitialized = false;
+  bool _isDisposed = false;
+  bool _intentionalStop = false;
+  bool _speechConfirmedStarted = false;
+  bool _fallbackRetriedForChunk = false;
+  int _playRequestId = 0;
+  Timer? _startWatchdogTimer;
+  Timer? _sleepTimer;
 
   // Takaisinkutsut UI:lle
   final void Function(String word, int startOffset, int endOffset)? onWordSpoken;
   final void Function(double ratio, String word)? onProgressRatio;
   final VoidCallback? onPageFinished;
+  final void Function(String message)? onError;
+  final void Function(String languageCode, String languageName)? onMissingLanguagePack;
+  final VoidCallback? onSleepTimerTriggered;
+
+  final Set<String> _ilmoitetutPuuttuvatKielet = {};
 
   String _currentFullText = '';
   List<TtsChunk> _chunks = [];
@@ -75,6 +145,7 @@ class BookTtsService {
   int _currentChunkSubOffset = 0;
   int _currentWordStart = 0;
   int _currentWordEnd = 0;
+  double _currentProgressRatio = 0.0;
   String _currentBookPath = '';
   int _currentPageNumber = 1;
 
@@ -89,6 +160,7 @@ class BookTtsService {
   String get currentWord => currentWordNotifier.value;
   int get currentWordStart => _currentWordStart;
   int get currentWordEnd => _currentWordEnd;
+  double get currentProgressRatio => _currentProgressRatio;
   String get currentFullText => _currentFullText;
   int get currentPageNumber => _currentPageNumber;
   String get selectedLanguageCode => _selectedLanguageCode;
@@ -102,8 +174,10 @@ class BookTtsService {
     return '${match.flag} ${match.name}';
   }
 
-  static String _hashPath(String path) {
-    return sha256.convert(utf8.encode(path)).toString().substring(0, 32);
+  static String _hashPath(String path, {String suffix = ''}) {
+    final canonical = BookStorageService.normalisoiTunniste(path);
+    final raw = suffix.isEmpty ? canonical : '$canonical::$suffix';
+    return sha256.convert(utf8.encode(raw)).toString().substring(0, 32);
   }
 
   /// Hakee tallennetun puhenopeuden (oletus 0.5 = 1.0x normaali).
@@ -144,6 +218,182 @@ class BookTtsService {
     if (_isInitialized) {
       _flutterTts.setSpeechRate(speechRateNotifier.value);
     }
+  }
+
+  static void _rekisteroiMediaOhjain() {
+    if (_mediaHandlerRegistered) return;
+    _mediaHandlerRegistered = true;
+    try {
+      _ttsMediaChannel.setMethodCallHandler((call) async {
+        if (call.method != 'mediaCommand') return;
+        final active = _activeInstance;
+        if (active == null || active._isDisposed) return;
+        final cmd = call.arguments?.toString() ?? '';
+        switch (cmd) {
+          case 'play':
+            if (active.isPaused) {
+              await active.resume();
+            }
+            break;
+          case 'pause':
+            if (active.isPlaying) {
+              await active.pause();
+            }
+            break;
+          case 'stop':
+            await active.stop();
+            break;
+          case 'next':
+            await active.siirrySanoja(3);
+            break;
+          case 'prev':
+            await active.siirrySanoja(-3);
+            break;
+        }
+      });
+    } catch (_) {}
+  }
+
+  void _paivitaMediaSession() {
+    if (!Platform.isAndroid || _isDisposed) return;
+    final stateName = state == BookTtsState.playing
+        ? 'playing'
+        : (state == BookTtsState.paused ? 'paused' : 'idle');
+    final title = _currentBookPath.isNotEmpty
+        ? BookStorageService.puraTiedostonimi(_currentBookPath)
+        : 'fepubreader';
+    try {
+      _ttsMediaChannel
+          .invokeMethod('updateMediaState', {'state': stateName, 'title': title})
+          .then((_) {}, onError: (_) {});
+    } catch (_) {}
+  }
+
+  /// Asettaa uniajastimen (esim. 15 / 30 / 45 / 60 min). Kun aika täyttyy,
+  /// puhe pysähtyy (Pause) ja lukukohta tallentuu levylle automaattisesti.
+  void asetaUniajastin(Duration? kesto) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    if (_isDisposed) return;
+    sleepAtEndOfChapterNotifier.value = false;
+    if (kesto == null || kesto.inSeconds <= 0) {
+      sleepTimerRemainingNotifier.value = null;
+      return;
+    }
+    sleepTimerRemainingNotifier.value = kesto;
+    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (timer) async {
+      if (_isDisposed) {
+        timer.cancel();
+        return;
+      }
+      final current = sleepTimerRemainingNotifier.value;
+      if (current == null || current.inSeconds <= 1) {
+        timer.cancel();
+        _sleepTimer = null;
+        sleepTimerRemainingNotifier.value = null;
+        if (isPlaying) {
+          await pause();
+        } else if (isSpeechActive) {
+          await tallennaTila();
+        }
+        onSleepTimerTriggered?.call();
+      } else {
+        sleepTimerRemainingNotifier.value = Duration(seconds: current.inSeconds - 1);
+      }
+    });
+  }
+
+  /// Asettaa uniajastimen pysähtymään nykyisen luvun/sivun loppuun.
+  void asetaUniajastinLuvunLoppuun(bool paalla) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    if (_isDisposed) return;
+    sleepTimerRemainingNotifier.value = null;
+    sleepAtEndOfChapterNotifier.value = paalla;
+  }
+
+  /// Peruuttaa aktiivisen uniajastimen.
+  void peruutaUniajastin() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    if (_isDisposed) return;
+    sleepTimerRemainingNotifier.value = null;
+    sleepAtEndOfChapterNotifier.value = false;
+  }
+
+  static String muotoileUniajastin(Duration d) {
+    final int mins = d.inMinutes;
+    final int secs = d.inSeconds % 60;
+    return '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+  }
+
+  /// Etsii valitun tekstinpätkän ("Lue tästä kohdasta") aloitusoffsetin
+  /// valmistellusta puhetekstistä lähinnä [vihjeRatio]-kohtaa.
+  static int etsiValitunTekstinOffset(
+    String kokoPuheTeksti,
+    String valittuTeksti, {
+    double vihjeRatio = 0.0,
+  }) {
+    if (kokoPuheTeksti.trim().isEmpty || valittuTeksti.trim().isEmpty) return 0;
+
+    final cleanedSelection = valittuTeksti
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleanedSelection.isEmpty) return 0;
+
+    final words = cleanedSelection
+        .split(RegExp(r'\s+'))
+        .map((w) => w.replaceAll(RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true), ''))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    if (words.isEmpty) return 0;
+
+    final List<String> hakuphraset = [
+      if (words.length >= 4) words.take(4).join(' '),
+      if (words.length >= 2) words.take(2).join(' '),
+      words.first,
+    ];
+
+    final lowerFull = kokoPuheTeksti.toLowerCase();
+    for (final phrase in hakuphraset) {
+      final needle = phrase.toLowerCase();
+      final matches = <int>[];
+      int pos = 0;
+      while (true) {
+        final idx = lowerFull.indexOf(needle, pos);
+        if (idx == -1) break;
+        matches.add(idx);
+        pos = idx + needle.length;
+      }
+      if (matches.isNotEmpty) {
+        int best = matches.first;
+        double bestDiff = 999.0;
+        for (final m in matches) {
+          final ratio = m / kokoPuheTeksti.length;
+          final diff = (ratio - vihjeRatio.clamp(0.0, 1.0)).abs();
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            best = m;
+          }
+        }
+        return etsiPysaytyssananAlku(kokoPuheTeksti, best);
+      }
+    }
+    return 0;
+  }
+
+  Future<void> _ilmoitaSivuValmis() async {
+    if (_isDisposed) return;
+    if (sleepAtEndOfChapterNotifier.value) {
+      sleepAtEndOfChapterNotifier.value = false;
+      stateNotifier.value = BookTtsState.paused;
+      await tallennaTila();
+      onSleepTimerTriggered?.call();
+      return;
+    }
+    stateNotifier.value = BookTtsState.idle;
+    currentWordNotifier.value = '';
+    onPageFinished?.call();
   }
 
   /// Etsii suoraan pysäytyssanan (sananAlkuOffset) tarkan alun tekstistä.
@@ -292,7 +542,12 @@ class BookTtsService {
     int itPisteet = 0;
 
     const fiStop = {'ja', 'on', 'ei', 'että', 'hän', 'oli', 'mutta', 'niin', 'kuin', 'joka', 'se', 'ovat', 'myös', 'vain', 'hänellä', 'tämä', 'kun', 'tai', 'jo', 'sitten'};
-    const enStop = {'the', 'and', 'of', 'to', 'in', 'is', 'that', 'was', 'for', 'it', 'with', 'as', 'his', 'on', 'be', 'at', 'by', 'this', 'had', 'not', 'are', 'from', 'you'};
+    const enStop = {
+      'the', 'and', 'of', 'to', 'in', 'is', 'that', 'was', 'for', 'it', 'with',
+      'as', 'his', 'on', 'be', 'at', 'by', 'this', 'had', 'not', 'are', 'from',
+      'you', 'they', 'were', 'been', 'have', 'which', 'their', 'would', 'there',
+      'she', 'he', 'but', 'what', 'all', 'when', 'one', 'can', 'her', 'out',
+    };
     const svStop = {'och', 'det', 'att', 'i', 'en', 'jag', 'hon', 'han', 'på', 'som', 'inte', 'med', 'var', 'ett', 'om', 'men', 'av', 'de', 'den', 'här'};
     const deStop = {'und', 'der', 'die', 'das', 'ist', 'in', 'nicht', 'ein', 'eine', 'mit', 'den', 'dem', 'zu', 'sie', 'es', 'ich', 'auf', 'so', 'aber', 'von'};
     const frStop = {'le', 'la', 'les', 'et', 'de', 'des', 'un', 'une', 'est', 'dans', 'que', 'qui', 'en', 'du', 'pour', 'avec', 'ce', 'pas', 'sur', 'au'};
@@ -382,60 +637,477 @@ class BookTtsService {
     return chunks;
   }
 
+  /// Palauttaa käyttäjän suosikkiäänen nimen annetulle kielelle (esim. 'en-us'), jos asetettu.
+  static Future<String?> haeSuosikkiAani(String targetLocale) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = 'tts_pref_voice_${targetLocale.replaceAll('_', '-').toLowerCase()}';
+      final saved = prefs.getString(key);
+      return (saved != null && saved.trim().isNotEmpty) ? saved.trim() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Tallentaa käyttäjän suosikkiäänen nimen annetulle kielelle (null = automaattinen).
+  static Future<void> asetaSuosikkiAani(String targetLocale, String? voiceName) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = 'tts_pref_voice_${targetLocale.replaceAll('_', '-').toLowerCase()}';
+      if (voiceName == null || voiceName.trim().isEmpty) {
+        await prefs.remove(key);
+      } else {
+        await prefs.setString(key, voiceName.trim());
+      }
+    } catch (_) {}
+  }
+
+  /// Palauttaa kaikki asennetut äänet annetulle kieliperheelle (offline-äänet ensin).
+  static List<Map<String, String>> suodataAsennetutAanetKielelle(
+    List<Map<String, String>> voices,
+    String targetLocale,
+  ) {
+    if (voices.isEmpty) return const [];
+    final String normTarget = targetLocale.replaceAll('_', '-').toLowerCase();
+    final String targetLang = normTarget.split('-').first;
+
+    bool onAsentamaton(Map<String, String> v) {
+      final features = (v['features'] ?? '').toLowerCase();
+      return features.contains('notinstalled') || features.contains('not_installed');
+    }
+
+    bool onOffline(Map<String, String> v) {
+      final netReq = (v['network_required'] ?? '0').trim().toLowerCase();
+      return netReq != '1' && netReq != 'true';
+    }
+
+    String normVoiceLocale(Map<String, String> v) {
+      return (v['locale'] ?? '').replaceAll('_', '-').toLowerCase();
+    }
+
+    final matching = voices.where((v) {
+      if (onAsentamaton(v)) return false;
+      final loc = normVoiceLocale(v);
+      return loc == normTarget || loc == targetLang || loc.startsWith('$targetLang-');
+    }).toList();
+
+    matching.sort((a, b) {
+      final aExact = normVoiceLocale(a) == normTarget ? 0 : 1;
+      final bExact = normVoiceLocale(b) == normTarget ? 0 : 1;
+      if (aExact != bExact) return aExact.compareTo(bExact);
+      final aOff = onOffline(a) ? 0 : 1;
+      final bOff = onOffline(b) ? 0 : 1;
+      if (aOff != bOff) return aOff.compareTo(bOff);
+      return (a['name'] ?? '').compareTo(b['name'] ?? '');
+    });
+    return matching;
+  }
+
+  /// Valitsee annetuista Android/iOS TTS-äänistä luotettavimman paikallisen (offline) äänen
+  /// kohdekielelle (esim. 'en-US' -> paikallinen 'en-US' tai toissijaisesti paikallinen 'en-GB').
+  /// Estää Androidin yleisen bugin, jossa asentamaton tai verkkoääni hyväksytään setLanguage()-kutsussa
+  /// mutta kaatuu hiljaa muutaman sekunnin päästä speak()-kutsussa.
+  static Map<String, String>? valitseParasPaikallinenAani(
+    List<Map<String, String>> voices,
+    String targetLocale, {
+    String? preferredVoiceName,
+  }) {
+    if (voices.isEmpty) return null;
+
+    final String normTarget = targetLocale.replaceAll('_', '-').toLowerCase();
+    final String targetLang = normTarget.split('-').first;
+
+    bool onAsentamaton(Map<String, String> v) {
+      final features = (v['features'] ?? '').toLowerCase();
+      return features.contains('notinstalled') || features.contains('not_installed');
+    }
+
+    bool onOffline(Map<String, String> v) {
+      final netReq = (v['network_required'] ?? '0').trim().toLowerCase();
+      return netReq != '1' && netReq != 'true';
+    }
+
+    String normVoiceLocale(Map<String, String> v) {
+      return (v['locale'] ?? '').replaceAll('_', '-').toLowerCase();
+    }
+
+    // Suodatetaan pois selkeästi asentamattomat äänet
+    final asennetut = voices.where((v) => !onAsentamaton(v)).toList();
+    if (asennetut.isEmpty) return null;
+
+    // 0. Käyttäjän itse valitsema asennettu suosikkiääni
+    if (preferredVoiceName != null && preferredVoiceName.isNotEmpty) {
+      for (final v in asennetut) {
+        if ((v['name'] ?? '') == preferredVoiceName) {
+          return v;
+        }
+      }
+    }
+
+    // 1. Täsmällinen locale + offline-ääni
+    for (final v in asennetut) {
+      if (normVoiceLocale(v) == normTarget && onOffline(v)) {
+        return v;
+      }
+    }
+
+    // 2. Saman kielen (esim. en-GB, en-AU) offline-ääni
+    for (final v in asennetut) {
+      final loc = normVoiceLocale(v);
+      if ((loc == targetLang || loc.startsWith('$targetLang-')) && onOffline(v)) {
+        return v;
+      }
+    }
+
+    // 3. Täsmällinen locale (vaikka verkkoääni, jos offline-ääntä ei ole)
+    for (final v in asennetut) {
+      if (normVoiceLocale(v) == normTarget) {
+        return v;
+      }
+    }
+
+    // 4. Saman kielen mikä tahansa asennettu ääni
+    for (final v in asennetut) {
+      final loc = normVoiceLocale(v);
+      if (loc == targetLang || loc.startsWith('$targetLang-')) {
+        return v;
+      }
+    }
+
+    return null;
+  }
+
+  /// Palauttaa true, jos annetulle kielelle (esim. 'en-US' tai saman kielen variantti 'en-GB')
+  /// löytyy oikeasti paikallisesti asennettu offline-ääni.
+  static bool onkoPaikallinenAaniAsennettu(
+    List<Map<String, String>> voices,
+    String targetLocale,
+  ) {
+    final paras = valitseParasPaikallinenAani(voices, targetLocale);
+    if (paras == null) return false;
+    final netReq = (paras['network_required'] ?? '0').trim().toLowerCase();
+    return netReq != '1' && netReq != 'true';
+  }
+
+  /// Avaa Androidin virallisen TTS-äänipakettien latausnäkymän (ACTION_INSTALL_TTS_DATA).
+  /// Nollaa äänivälimuistin, jotta uudet ladatut äänet tunnistetaan heti palatessa.
+  static Future<bool> avaaTtsAaniLataus({BuildContext? context}) async {
+    _cachedVoices = null;
+    if (!Platform.isAndroid) return false;
+    if (context != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Valitse kieli ja lataa haluamasi ääni. Palaa sitten lukijaan puhelimen Takaisin-painikkeella.',
+          ),
+          duration: Duration(seconds: 5),
+        ),
+      );
+    }
+    try {
+      final ok = await _ttsSettingsChannel.invokeMethod<bool>('openInstallTtsData');
+      return ok == true;
+    } catch (e) {
+      debugPrint('TTS äänilatauksen avaus epäonnistui: $e');
+      return false;
+    }
+  }
+
+  /// Avaa Androidin TTS-asetukset (TTS_SETTINGS), joissa käyttäjä voi ladata,
+  /// vaihtaa puhemoottoria sekä poistaa turhia äänipaketteja.
+  static Future<bool> avaaTtsAsetukset({BuildContext? context}) async {
+    _cachedVoices = null;
+    if (!Platform.isAndroid) return false;
+    if (context != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Muokkaa puhemoottorin äänipaketteja ja palaa lukijaan Takaisin-painikkeella.',
+          ),
+          duration: Duration(seconds: 4),
+        ),
+      );
+    }
+    try {
+      final ok = await _ttsSettingsChannel.invokeMethod<bool>('openTtsSettings');
+      return ok == true;
+    } catch (e) {
+      debugPrint('TTS-asetusten avaus epäonnistui: $e');
+      return false;
+    }
+  }
+
+  /// Palauttaa käyttäjäystävällisen kielen nimen koodille (esim. 'en-US' -> '🇬🇧 Englanti (English)').
+  static String haeKielenNimi(String code) {
+    final match = tuetutTtsKielet.firstWhere(
+      (l) => l.code.toLowerCase() == code.toLowerCase(),
+      orElse: () => TtsLanguage(code: code, name: code, flag: '🗣️'),
+    );
+    return '${match.flag} ${match.name}';
+  }
+
+  /// Tarkistaa kunkin tuetun kielen paikallisen offline-äänipaketin asennustilan.
+  /// Käyttää aina jaettua [_sharedTts]-instanssia eikä koskaan luo uutta FlutterTts()-oliota.
+  static Future<Map<String, bool>> tarkistaAsennetutKielet({bool pakotaPaivitys = false}) async {
+    final tulokset = <String, bool>{};
+    if (!Platform.isAndroid) return tulokset;
+
+    try {
+      final tts = _sharedTts;
+      List<Map<String, String>> parsed =
+          (!pakotaPaivitys && _cachedVoices != null && _cachedVoices!.isNotEmpty)
+              ? _cachedVoices!
+              : <Map<String, String>>[];
+
+      if (parsed.isEmpty) {
+        final raw = await tts
+            .getVoices
+            .timeout(const Duration(milliseconds: 2500), onTimeout: () => null);
+        if (raw is List) {
+          parsed = <Map<String, String>>[];
+          for (final item in raw) {
+            if (item is Map) {
+              parsed.add(item.map((k, v) => MapEntry(k.toString(), v?.toString() ?? '')));
+            }
+          }
+          if (parsed.isNotEmpty) {
+            _cachedVoices = parsed;
+          }
+        }
+      }
+
+      for (final kieli in tuetutTtsKielet) {
+        if (kieli.code == 'auto') continue;
+        bool asennettu = parsed.isNotEmpty && onkoPaikallinenAaniAsennettu(parsed, kieli.code);
+        if (!asennettu) {
+          try {
+            final inst = await tts
+                .isLanguageInstalled(kieli.code)
+                .timeout(const Duration(milliseconds: 500), onTimeout: () => false);
+            if (inst == true) asennettu = true;
+          } catch (_) {}
+        }
+        // Jos getVoices ei vielä palauttanut listaa (TTS-moottori käynnistyy),
+        // tarkistetaan isLanguageAvailable jottei olemassa olevaa kieltä väitetä puuttuvaksi.
+        if (!asennettu && parsed.isEmpty) {
+          try {
+            final avail = await tts
+                .isLanguageAvailable(kieli.code)
+                .timeout(const Duration(milliseconds: 500), onTimeout: () => 0);
+            if (avail == 1 || avail == true) asennettu = true;
+          } catch (_) {}
+        }
+        tulokset[kieli.code] = asennettu;
+      }
+    } catch (_) {}
+
+    return tulokset;
+  }
+
+  void _peruWatchdog() {
+    _startWatchdogTimer?.cancel();
+    _startWatchdogTimer = null;
+  }
+
+  void _kaynnistaWatchdog() {
+    _peruWatchdog();
+    _speechConfirmedStarted = false;
+    _startWatchdogTimer = Timer(const Duration(seconds: 6), () {
+      if (_isDisposed || !identical(_activeInstance, this)) return;
+      if (state == BookTtsState.playing && !_speechConfirmedStarted) {
+        debugPrint('TTS watchdog: puhe ei käynnistynyt 6 sekunnissa ($_activeLanguageCode)');
+        _kasitteleTtsVirhe('Puhemoottori ei vastannut ajoissa');
+      }
+    });
+  }
+
+  Future<void> _kasitteleTtsVirhe(String rawMsg) async {
+    _peruWatchdog();
+    if (_isDisposed || !identical(_activeInstance, this)) return;
+    if (state != BookTtsState.playing) return;
+
+    // Yritetään kerran automaattista toipumista järjestelmän oletusäänellä / lyhyellä kielikoodilla
+    if (!_fallbackRetriedForChunk && _chunks.isNotEmpty && _currentChunkIndex < _chunks.length) {
+      _fallbackRetriedForChunk = true;
+      debugPrint('TTS virhe ($rawMsg), yritetään automaattista palautusta oletusäänellä...');
+      try {
+        await _pysaytaMoottoriTarkoituksella();
+        try {
+          await _flutterTts.clearVoice().timeout(const Duration(seconds: 1), onTimeout: () => 0);
+        } catch (_) {}
+        final shortLang = _activeLanguageCode.split('-').first;
+        final res = await _flutterTts
+            .setLanguage(shortLang)
+            .timeout(const Duration(seconds: 2), onTimeout: () => 0);
+        if (res != 1) {
+          await _flutterTts
+              .setLanguage('en-US')
+              .timeout(const Duration(seconds: 2), onTimeout: () => 0);
+        }
+        if (!_isDisposed && state == BookTtsState.playing) {
+          await _puhuNykyinenChunk(aloitusOffsetInsideChunk: _currentChunkSubOffset);
+          return;
+        }
+      } catch (e) {
+        debugPrint('TTS automaattinen palautus epäonnistui: $e');
+      }
+    }
+
+    if (!_isDisposed) {
+      stateNotifier.value = BookTtsState.idle;
+      currentWordNotifier.value = '';
+      onError?.call(
+        'Puhesynteesi epäonnistui (kieli: $_activeLanguageCode). '
+        'Tarkista Androidin puheasetuksista, että kielen äänipaketti on ladattu laitteelle. ($rawMsg)',
+      );
+    }
+  }
+
+  /// Rekisteröi kerran jaetun FlutterTts-instanssin alustatapahtumat ja reitittää ne
+  /// aina parhaillaan aktiiviselle BookTtsService-instanssille (näkymä 1 tai 2).
+  static void _rekisteroiJaetutHandlerit() {
+    final tts = _sharedFlutterTts;
+    if (tts == null) return;
+    _sharedHandlersRegistered = true;
+
+    tts.setStartHandler(() {
+      final active = _activeInstance;
+      if (active != null && !active._isDisposed) {
+        active._onPlatformStart();
+      }
+    });
+
+    tts.setProgressHandler((String text, int start, int end, String word) {
+      final active = _activeInstance;
+      if (active != null && !active._isDisposed) {
+        active._onPlatformProgress(text, start, end, word);
+      }
+    });
+
+    tts.setCompletionHandler(() {
+      final active = _activeInstance;
+      if (active != null && !active._isDisposed) {
+        active._onPlatformComplete();
+      }
+    });
+
+    tts.setCancelHandler(() {
+      final active = _activeInstance;
+      if (active != null && !active._isDisposed) {
+        active._onPlatformCancel();
+      }
+    });
+
+    tts.setErrorHandler((msg) {
+      debugPrint('TTS Virheilmoitus: $msg');
+      final active = _activeInstance;
+      if (active != null && !active._isDisposed) {
+        active._kasitteleTtsVirhe(msg?.toString() ?? 'Tuntematon TTS-virhe');
+      }
+    });
+  }
+
+  Future<void> _pysaytaMoottoriTarkoituksella() async {
+    _intentionalStop = true;
+    _ignoreCancelUntil = DateTime.now().add(const Duration(milliseconds: 600));
+    try {
+      await _flutterTts.stop().timeout(const Duration(seconds: 2), onTimeout: () => 0);
+    } catch (_) {
+    } finally {
+      _intentionalStop = false;
+    }
+  }
+
+  void _onPlatformStart() {
+    _speechConfirmedStarted = true;
+    _ignoreCancelUntil = null;
+    _peruWatchdog();
+  }
+
+  void _onPlatformProgress(String text, int start, int end, String word) {
+    _speechConfirmedStarted = true;
+    _peruWatchdog();
+
+    if (_chunks.isNotEmpty && _currentChunkIndex < _chunks.length) {
+      final chunk = _chunks[_currentChunkIndex];
+      final globalStart = chunk.startOffset + _currentChunkSubOffset + start;
+      final globalEnd = chunk.startOffset + _currentChunkSubOffset + end;
+      _currentWordStart = globalStart;
+      _currentWordEnd = globalEnd;
+      currentWordNotifier.value = word;
+      onWordSpoken?.call(word, globalStart, globalEnd);
+
+      if (_currentFullText.isNotEmpty) {
+        final ratio = (globalStart / _currentFullText.length).clamp(0.0, 1.0);
+        _currentProgressRatio = ratio;
+        progressNotifier.value = ratio;
+        onProgressRatio?.call(ratio, word);
+      }
+    } else {
+      _currentWordStart = start;
+      _currentWordEnd = end;
+      currentWordNotifier.value = word;
+      if (_currentFullText.isNotEmpty) {
+        final ratio = (start / _currentFullText.length).clamp(0.0, 1.0);
+        _currentProgressRatio = ratio;
+        progressNotifier.value = ratio;
+      }
+      onWordSpoken?.call(word, start, end);
+    }
+  }
+
+  void _onPlatformComplete() {
+    _peruWatchdog();
+    if (state == BookTtsState.playing) {
+      _fallbackRetriedForChunk = false;
+      // Siirrytään seuraavaan chunkiin, jos niitä on jäljellä
+      if (_currentChunkIndex + 1 < _chunks.length) {
+        _currentChunkIndex++;
+        _puhuNykyinenChunk();
+      } else {
+        // Kaikki teksti luettu
+        _ilmoitaSivuValmis();
+      }
+    }
+  }
+
+  void _onPlatformCancel() {
+    if (_intentionalStop) {
+      _intentionalStop = false;
+      return;
+    }
+    // Jos uuden näkymän/pätkän speak.onStart ei ole vielä saapunut tai olemme juuri
+    // pysäyttäneet edellisen puheen tarkoituksella (esim. vaihdettaessa näkymästä 1 näkymään 2),
+    // Androidin viiveellä lähettämä speak.onCancel kuuluu edelliselle stop()-kutsulle
+    // eikä saa keskeyttää uutta käynnistyvää puhetta.
+    if (!_speechConfirmedStarted) {
+      return;
+    }
+    final ignoreUntil = _ignoreCancelUntil;
+    if (ignoreUntil != null && DateTime.now().isBefore(ignoreUntil)) {
+      return;
+    }
+    _peruWatchdog();
+    // Jos järjestelmä keskeytti puheen ulkoisesti (esim. puhelu/audiofokus),
+    // siirrytään tauolle jotta lukemista voi jatkaa samasta kohdasta
+    if (state == BookTtsState.playing) {
+      stateNotifier.value = BookTtsState.paused;
+      tallennaTila();
+    }
+  }
+
   Future<void> _initTts() async {
     if (_isInitialized) return;
     try {
       // HUOM: Ei kutsuta setSilence(0), koska flutter_tts 4.2.5 Android-pluginissa
       // setSilence-haarasta puuttuu result.success(), mikä jumittaa Futuren ikuisesti!
-      _flutterTts.setProgressHandler((String text, int start, int end, String word) {
-        if (_chunks.isNotEmpty && _currentChunkIndex < _chunks.length) {
-          final chunk = _chunks[_currentChunkIndex];
-          final globalStart = chunk.startOffset + _currentChunkSubOffset + start;
-          final globalEnd = chunk.startOffset + _currentChunkSubOffset + end;
-          _currentWordStart = globalStart;
-          _currentWordEnd = globalEnd;
-          currentWordNotifier.value = word;
-          onWordSpoken?.call(word, globalStart, globalEnd);
-
-          if (_currentFullText.isNotEmpty) {
-            final ratio = (globalStart / _currentFullText.length).clamp(0.0, 1.0);
-            onProgressRatio?.call(ratio, word);
-          }
-        } else {
-          _currentWordStart = start;
-          _currentWordEnd = end;
-          currentWordNotifier.value = word;
-          onWordSpoken?.call(word, start, end);
-        }
-      });
-
-      _flutterTts.setCompletionHandler(() {
-        if (state == BookTtsState.playing) {
-          // Siirrytään seuraavaan chunkiin, jos niitä on jäljellä
-          if (_currentChunkIndex + 1 < _chunks.length) {
-            _currentChunkIndex++;
-            _puhuNykyinenChunk();
-          } else {
-            // Kaikki teksti luettu
-            stateNotifier.value = BookTtsState.idle;
-            currentWordNotifier.value = '';
-            onPageFinished?.call();
-          }
-        }
-      });
-
-      _flutterTts.setErrorHandler((msg) {
-        debugPrint('TTS Virheilmoitus: $msg');
-        if (state == BookTtsState.playing) {
-          stateNotifier.value = BookTtsState.idle;
-        }
-      });
+      final tts = _sharedTts;
 
       final rate = _speechRateLoaded ? speechRateNotifier.value : await haePuhenopeus();
-      await _flutterTts.awaitSpeakCompletion(false);
-      await _flutterTts.setSpeechRate(rate);
-      await _flutterTts.setPitch(1.0);
-      await _flutterTts.setVolume(1.0);
+      await tts.awaitSpeakCompletion(false);
+      await tts.setSpeechRate(rate);
+      await tts.setPitch(1.0);
+      await tts.setVolume(1.0);
 
       _isInitialized = true;
     } catch (e) {
@@ -444,8 +1116,41 @@ class BookTtsService {
     }
   }
 
-  /// Päivittää puhekielen FlutterTts:lle tekstin ja käyttäjän valinnan mukaan
-  Future<void> _paivitaKieliPuheelle({String? teksti}) async {
+  Future<List<Map<String, String>>> _haeLaitteenAanet({bool pakotaPaivitys = false}) async {
+    if (!pakotaPaivitys && _cachedVoices != null && _cachedVoices!.isNotEmpty) {
+      return _cachedVoices!;
+    }
+    for (int yritys = 0; yritys < 2; yritys++) {
+      try {
+        final raw = await _flutterTts
+            .getVoices
+            .timeout(const Duration(milliseconds: 2500), onTimeout: () => null);
+        if (raw is List) {
+          final parsed = <Map<String, String>>[];
+          for (final item in raw) {
+            if (item is Map) {
+              parsed.add(item.map((k, v) => MapEntry(k.toString(), v?.toString() ?? '')));
+            }
+          }
+          if (parsed.isNotEmpty) {
+            _cachedVoices = parsed;
+            return parsed;
+          }
+        }
+      } catch (_) {}
+      if (yritys == 0) {
+        await Future.delayed(const Duration(milliseconds: 300));
+      }
+    }
+    return const [];
+  }
+
+  /// Päivittää puhekielen ja suosii paikallisesti asennettua offline-ääntä.
+  /// Jos paikallinen äänipaketti puuttuu ja [ilmoitaPuuttuva] on tosi, ilmoittaa siitä UI:lle.
+  Future<void> _paivitaKieliPuheelle({
+    String? teksti,
+    bool ilmoitaPuuttuva = false,
+  }) async {
     String kohde = _selectedLanguageCode;
     if (kohde == 'auto') {
       kohde = (teksti != null && teksti.isNotEmpty)
@@ -455,14 +1160,74 @@ class BookTtsService {
     _activeLanguageCode = kohde;
 
     try {
-      // flutter_tts setLanguage tarkistaa sisäisesti isLanguageAvailable ja palauttaa 1 jos onnistui
-      final res = await _flutterTts.setLanguage(kohde);
+      // 1. Etsitään ensin paikallisesti asennettu offline-ääni (esim. en-US tai en-GB)
+      final aanet = await _haeLaitteenAanet();
+      final bool offlineAsennettu = aanet.isNotEmpty && onkoPaikallinenAaniAsennettu(aanet, kohde);
+
+      // Tarkistetaan puuttuvan kielipaketin tilanne Androidissa ilman vääriä hälytyksiä:
+      // flutter_tts:n isLanguageInstalled tarkistaa vain ensimmäisen äänen, joten luotetaan
+      // ensisijaisesti koko äänilistaan sekä isLanguageAvailable-tulokseen.
+      if (ilmoitaPuuttuva && Platform.isAndroid && !offlineAsennettu) {
+        bool kieliKaytettavissa = false;
+        try {
+          final inst = await _flutterTts
+              .isLanguageInstalled(kohde)
+              .timeout(const Duration(milliseconds: 800), onTimeout: () => false);
+          if (inst == true) kieliKaytettavissa = true;
+        } catch (_) {}
+
+        if (!kieliKaytettavissa && aanet.isEmpty) {
+          try {
+            final avail = await _flutterTts
+                .isLanguageAvailable(kohde)
+                .timeout(const Duration(milliseconds: 800), onTimeout: () => 0);
+            if (avail == 1 || avail == true) kieliKaytettavissa = true;
+          } catch (_) {}
+        }
+
+        if (!kieliKaytettavissa && !_ilmoitetutPuuttuvatKielet.contains(kohde)) {
+          _ilmoitetutPuuttuvatKielet.add(kohde);
+          onMissingLanguagePack?.call(kohde, haeKielenNimi(kohde));
+        }
+      }
+
+      final preferredVoice = await haeSuosikkiAani(kohde);
+      final parasAani = valitseParasPaikallinenAani(
+        aanet,
+        kohde,
+        preferredVoiceName: preferredVoice,
+      );
+      if (parasAani != null) {
+        final voiceLocale = parasAani['locale'] ?? kohde;
+        final voiceName = parasAani['name'] ?? '';
+        if (voiceLocale.isNotEmpty) {
+          await _flutterTts
+              .setLanguage(voiceLocale)
+              .timeout(const Duration(seconds: 2), onTimeout: () => 0);
+        }
+        if (voiceName.isNotEmpty && voiceLocale.isNotEmpty) {
+          final vRes = await _flutterTts
+              .setVoice({'name': voiceName, 'locale': voiceLocale})
+              .timeout(const Duration(seconds: 2), onTimeout: () => 0);
+          if (vRes == 1) {
+            return;
+          }
+        }
+      }
+
+      // 2. Fallback: normaali setLanguage-ketju
+      final res = await _flutterTts
+          .setLanguage(kohde)
+          .timeout(const Duration(seconds: 2), onTimeout: () => 0);
       if (res != 1) {
         final shortCode = kohde.split('-').first;
-        final shortRes = await _flutterTts.setLanguage(shortCode);
+        final shortRes = await _flutterTts
+            .setLanguage(shortCode)
+            .timeout(const Duration(seconds: 2), onTimeout: () => 0);
         if (shortRes != 1 && kohde != 'en-US') {
-          // Jos laitteelta puuttuu kyseinen kielipaketti kokonaan, kokeillaan en-US tai jätetään oletusääni
-          await _flutterTts.setLanguage('en-US');
+          await _flutterTts
+              .setLanguage('en-US')
+              .timeout(const Duration(seconds: 2), onTimeout: () => 0);
         }
       }
     } catch (e) {
@@ -474,13 +1239,23 @@ class BookTtsService {
   Future<void> asetaValittuKieli(String kieliKoodi, {String? teksti}) async {
     await _initFuture.timeout(const Duration(seconds: 2), onTimeout: () {});
     _selectedLanguageCode = kieliKoodi;
-    await _paivitaKieliPuheelle(teksti: teksti ?? _currentFullText);
+    _ilmoitetutPuuttuvatKielet.clear();
+    await _paivitaKieliPuheelle(
+      teksti: teksti ?? _currentFullText,
+      ilmoitaPuuttuva: true,
+    );
     await tallennaTila();
   }
 
-  /// Avaa kielen ja puhenopeuden valintaikkunan käyttäjälle
+  /// Avaa kielen, puhenopeuden ja uniajastimen valintaikkunan käyttäjälle
   Future<String?> avaaKielivalikko(BuildContext context) async {
-    final valittu = await avaaKielivalitsin(context, nykyinenKoodi: _selectedLanguageCode);
+    final double alkuNopeus = speechRateNotifier.value;
+    final valittu = await avaaKielivalitsin(
+      context,
+      nykyinenKoodi: _selectedLanguageCode,
+      ttsInstance: this,
+    );
+    final bool nopeusMuuttui = (speechRateNotifier.value - alkuNopeus).abs() > 0.005;
     if (valittu != null) {
       final bool wasPlaying = state == BookTtsState.playing;
       if (wasPlaying) {
@@ -491,6 +1266,15 @@ class BookTtsService {
         await resume();
       }
       return aktiivinenKieliNimi;
+    } else if (nopeusMuuttui && state == BookTtsState.playing && _currentFullText.trim().isNotEmpty) {
+      // Käynnistetään nykyinen puhekohta uudelleen, jotta uusi puhenopeus tulee voimaan heti
+      final int jatkoOffset = etsiPysaytyssananAlku(_currentFullText, _currentWordStart);
+      await aloitaTaiJatkaPuhetta(
+        teksti: _currentFullText,
+        bookPath: _currentBookPath,
+        pageNumber: _currentPageNumber,
+        aloitusOffset: jatkoOffset,
+      );
     }
     return null;
   }
@@ -577,6 +1361,39 @@ class BookTtsService {
                   Text('Nopea (2.0x)', style: TextStyle(fontSize: 10.5, color: Colors.grey.shade700)),
                 ],
               ),
+              if (Platform.isAndroid) ...[
+                const SizedBox(height: 10),
+                const Divider(height: 1),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.teal.shade700,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        textStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                      ),
+                      icon: const Icon(Icons.download, size: 15),
+                      label: const Text('Lataa äänipaketteja'),
+                      onPressed: () => avaaTtsAaniLataus(context: context),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.teal.shade900,
+                        side: BorderSide(color: Colors.teal.shade300),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        textStyle: const TextStyle(fontSize: 11.5),
+                      ),
+                      icon: const Icon(Icons.tune, size: 15),
+                      label: const Text('Hallitse / poista ääniä'),
+                      onPressed: () => avaaTtsAsetukset(context: context),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         );
@@ -584,12 +1401,14 @@ class BookTtsService {
     );
   }
 
-  /// Staattinen dialogi kielivalinnalle ja puhenopeudelle
+  /// Staattinen dialogi kielivalinnalle, asennustilalle, uniajastimelle ja puhenopeudelle
   static Future<String?> avaaKielivalitsin(
     BuildContext context, {
     required String nykyinenKoodi,
+    BookTtsService? ttsInstance,
   }) async {
     await haePuhenopeus();
+    Map<String, bool> asennetut = await tarkistaAsennetutKielet(pakotaPaivitys: true);
     if (!context.mounted) return null;
     return showModalBottomSheet<String>(
       context: context,
@@ -598,122 +1417,328 @@ class BookTtsService {
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
       builder: (ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-                child: Row(
+        bool paivittamassa = false;
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.record_voice_over, color: Colors.blueAccent),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Puheasetukset ja kieli (TTS)',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.record_voice_over, color: Colors.blueAccent),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Puheasetukset ja kieli (TTS)',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (Platform.isAndroid)
+                            IconButton(
+                              tooltip: 'Päivitä asennetut äänipaketit',
+                              icon: paivittamassa
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.refresh, size: 20),
+                              onPressed: paivittamassa
+                                  ? null
+                                  : () async {
+                                      setSheetState(() => paivittamassa = true);
+                                      nollaaAaniValimuisti();
+                                      final tuoreet = await tarkistaAsennetutKielet(pakotaPaivitys: true);
+                                      if (ctx.mounted) {
+                                        setSheetState(() {
+                                          asennetut = tuoreet;
+                                          paivittamassa = false;
+                                        });
+                                      }
+                                    },
+                            ),
+                          IconButton(
+                            icon: const Icon(Icons.close, size: 20),
+                            onPressed: () => Navigator.pop(ctx),
+                          ),
+                        ],
+                      ),
                     ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 20),
-                      onPressed: () => Navigator.pop(ctx),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
+                      child: rakennaPuhenopeusSaadin(),
+                    ),
+                    if (ttsInstance != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16.0, 2.0, 16.0, 8.0),
+                        child: _rakennaUniajastinValitsin(ttsInstance),
+                      ),
+                    const Divider(height: 1),
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: tuetutTtsKielet.length,
+                        itemBuilder: (context, index) {
+                          final item = tuetutTtsKielet[index];
+                          final isSelected = item.code == nykyinenKoodi;
+                          final bool? onAsennettu = item.code == 'auto' ? null : asennetut[item.code];
+                          return ListTile(
+                            dense: true,
+                            leading: Text(item.flag, style: const TextStyle(fontSize: 22)),
+                            title: Text(item.name, style: TextStyle(fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
+                            subtitle: item.code != 'auto'
+                                ? Text(
+                                    onAsennettu == true
+                                        ? '${item.code} • Offline-ääni asennettu'
+                                        : onAsennettu == false
+                                            ? '${item.code} • Offline-äänipaketti puuttuu'
+                                            : item.code,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: onAsennettu == false
+                                          ? Colors.orange.shade800
+                                          : onAsennettu == true
+                                              ? Colors.green.shade700
+                                              : null,
+                                    ),
+                                  )
+                                : const Text('Tunnistaa automaattisesti kirjan kielestä', style: TextStyle(fontSize: 11)),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (onAsennettu == false && Platform.isAndroid)
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.orange.shade800,
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    icon: const Icon(Icons.download, size: 15),
+                                    label: const Text('Lataa', style: TextStyle(fontSize: 11)),
+                                    onPressed: () => avaaTtsAaniLataus(context: ctx),
+                                  ),
+                                if (isSelected) const Icon(Icons.check, color: Colors.green),
+                              ],
+                            ),
+                            onTap: () => Navigator.pop(ctx, item.code),
+                          );
+                        },
+                      ),
                     ),
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
-                child: rakennaPuhenopeusSaadin(),
-              ),
-              const Divider(height: 1),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: tuetutTtsKielet.length,
-                  itemBuilder: (context, index) {
-                    final item = tuetutTtsKielet[index];
-                    final isSelected = item.code == nykyinenKoodi;
-                    return ListTile(
-                      dense: true,
-                      leading: Text(item.flag, style: const TextStyle(fontSize: 22)),
-                      title: Text(item.name, style: TextStyle(fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
-                      subtitle: item.code != 'auto'
-                          ? Text(item.code, style: const TextStyle(fontSize: 11))
-                          : const Text('Tunnistaa automaattisesti kirjan kielestä', style: TextStyle(fontSize: 11)),
-                      trailing: isSelected ? const Icon(Icons.check, color: Colors.green) : null,
-                      onTap: () => Navigator.pop(ctx, item.code),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
   }
 
-  /// Esikäsittelee HTML-tekstin puhetta varten käyttäjän vaatimusten mukaisesti:
-  /// - Korvaa taulukot tekstillä "... taulukko ..." (pieni tauko ennen ja jälkeen)
-  /// - Korvaa kuvat tekstillä "... kuva ..." (pieni tauko ennen ja jälkeen)
+  static const Set<String> _ohitettavatHtmlTagit = {
+    'head',
+    'style',
+    'script',
+    'noscript',
+    'template',
+    'iframe',
+    'object',
+    'embed',
+    'audio',
+    'video',
+    'canvas',
+  };
+
+  static const Set<String> _lohkoHtmlTagit = {
+    'p',
+    'div',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'li',
+    'blockquote',
+    'hr',
+    'section',
+    'article',
+    'header',
+    'footer',
+    'aside',
+    'figure',
+    'figcaption',
+    'dt',
+    'dd',
+    'pre',
+  };
+
+  static void _lisaaLohkoTauko(StringBuffer out) {
+    final current = out.toString();
+    final trimmedRight = current.trimRight();
+    if (trimmedRight.isEmpty) return;
+    final lastChar = trimmedRight[trimmedRight.length - 1];
+    if (lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == ':') {
+      if (!current.endsWith('\n')) {
+        out.write('\n');
+      }
+    } else {
+      out.write(' . \n');
+    }
+  }
+
+  static void _puraDomSolmuPuheeksi(dom.Node node, StringBuffer out) {
+    if (node is dom.Comment) return;
+
+    if (node is dom.Text) {
+      out.write(node.text);
+      return;
+    }
+
+    if (node is dom.Element) {
+      final tag = (node.localName ?? '').toLowerCase();
+
+      if (_ohitettavatHtmlTagit.contains(tag)) {
+        return;
+      }
+
+      if (tag == 'table') {
+        out.write(' ... taulukko ... ');
+        return;
+      }
+
+      if (tag == 'img' || tag == 'image') {
+        out.write(' ... kuva ... ');
+        return;
+      }
+
+      if (tag == 'svg') {
+        // EPUB-kansikuvat ovat usein <svg><image .../></svg> -rakenteessa
+        if (node.querySelector('image') != null) {
+          out.write(' ... kuva ... ');
+        }
+        return;
+      }
+
+      if (tag == 'br') {
+        out.write(' , ');
+        return;
+      }
+
+      final bool onLohko = _lohkoHtmlTagit.contains(tag);
+      final int pituusEnnen = out.length;
+
+      for (final lapsi in node.nodes) {
+        _puraDomSolmuPuheeksi(lapsi, out);
+      }
+
+      if (onLohko && out.length > pituusEnnen) {
+        _lisaaLohkoTauko(out);
+      }
+      return;
+    }
+
+    // Document / DocumentFragment -> käydään lapset läpi
+    for (final lapsi in node.nodes) {
+      _puraDomSolmuPuheeksi(lapsi, out);
+    }
+  }
+
+  /// Esikäsittelee HTML/XHTML-tekstin puhetta varten HTML5-DOM-parserilla (package:html):
+  /// - Korjaa automaattisesti rikkinäiset tagit, sulkemattomat elementit ja HTML-entiteetit
+  /// - Poistaa head/style/script/noscript/svg-lohkot DOM-puusta
+  /// - Korvaa taulukot tekstillä "... taulukko ..." ja kuvat tekstillä "... kuva ..."
   /// - Muuntaa kappaleet ja otsikot luonnollisiin lauserytmeihin
   static String valmisteleTekstiPuheeksi(String rawHtml) {
     if (rawHtml.trim().isEmpty) return '';
 
-    String text = rawHtml;
+    final dom.Document doc = html_parser.parse(rawHtml);
+    final dom.Node juuri = doc.body ?? doc.documentElement ?? doc;
 
-    // 1. Korvataan taulukot: pidä pieni tauko, sano "taulukko", pidä pieni tauko
-    text = text.replaceAll(
-      RegExp(r'<table[^>]*>[\s\S]*?</table>|<table[^>]*/>', caseSensitive: false),
-      ' ... taulukko ... ',
-    );
+    final buffer = StringBuffer();
+    _puraDomSolmuPuheeksi(juuri, buffer);
 
-    // 2. Korvataan kuvat: pidä pieni tauko, sano "kuva", pidä pieni tauko
-    text = text.replaceAll(
-      RegExp(r'<(?:img|image)[^>]*>', caseSensitive: false),
-      ' ... kuva ... ',
-    );
+    String text = buffer.toString();
 
-    // 3. Muunnetaan lohkotagit (p, div, br, otsikot) pisteiksi ja rivinvaihdoiksi luonnollisia taukoja varten
-    text = text.replaceAll(RegExp(r'</?(?:p|div|h[1-6]|li|blockquote|hr)[^>]*>', caseSensitive: false), ' . \n');
-    text = text.replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' , ');
-
-    // 4. Poistetaan kaikki loput HTML-tagit
-    text = text.replaceAll(RegExp(r'<[^>]+>'), ' ');
-
-    // 5. Puretaan HTML-entiteetit ja korjataan merkistö
+    // Korjataan mahdolliset mojibake-merkistövirheet ja kovavälit
+    text = text.replaceAll('\u00A0', ' ');
     text = TextEncodingHelper.korjaaMerkistovirheet(text);
 
-    // 6. Siistitään ylimääräiset välimerkit ja tyhjät tilat
+    // Siistitään ylimääräiset välimerkit ja tyhjät tilat
     text = text.replaceAll(RegExp(r'[ \t]+'), ' ');
-    text = text.replaceAll(RegExp(r'\n\s*\n+'), '\n');
+    text = text.replaceAll(RegExp(r' *\n *'), '\n');
+    text = text.replaceAll(RegExp(r'(?:\.\s*\n){2,}'), '.\n');
+    text = text.replaceAll(RegExp(r'\n{2,}'), '\n');
+    text = text.trim();
 
-    return text.trim();
+    // Varmistetaan että tekstissä on oikeasti puhuttavaa (kirjaimia tai numeroita),
+    // ettei pelkkiä tyhjiä pisteitä lähetetä Androidin TTS-moottorille
+    if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(text)) {
+      return '';
+    }
+
+    return text;
   }
 
-  /// Aloittaa tai jatkaa puhetta annetusta tekstistä
+  /// Aloittaa tai jatkaa puhetta annetusta tekstistä.
+  /// Jos toisen näkymän TTS-instanssi on parhaillaan äänessä, pysäyttää sen tauolle
+  /// säilyttäen sen oman puhekohdan ja korostuksen.
   Future<void> aloitaTaiJatkaPuhetta({
     required String teksti,
     required String bookPath,
     required int pageNumber,
     int aloitusOffset = 0,
   }) async {
+    if (_isDisposed) return;
+    final int requestId = ++_playRequestId;
+
+    // Pysäytetään mahdollisen toisen näkymän käynnissä oleva TTS tauolle (säilyttää sen kohdan)
+    final prevActive = _activeInstance;
+    if (prevActive != null &&
+        !identical(prevActive, this) &&
+        !prevActive._isDisposed &&
+        prevActive.isPlaying) {
+      await prevActive.pause();
+    }
+    if (_isDisposed || requestId != _playRequestId) return;
+
+    _activeInstance = this;
     await _initFuture.timeout(const Duration(seconds: 2), onTimeout: () {});
+    if (_isDisposed || requestId != _playRequestId) return;
+
+    // Varmistetaan että jaetun flutter_tts-kanavan handlerit ovat rekisteröitynä
+    _rekisteroiJaetutHandlerit();
+
     _currentBookPath = bookPath;
     _currentPageNumber = pageNumber;
     _currentFullText = teksti;
+    _fallbackRetriedForChunk = false;
 
     if (teksti.trim().isEmpty) return;
 
-    try {
-      await _flutterTts.stop();
-    } catch (_) {}
+    _peruWatchdog();
+    _speechConfirmedStarted = false;
+    await _pysaytaMoottoriTarkoituksella();
+    if (_isDisposed || requestId != _playRequestId) return;
 
     // Asetetaan tuorein puhenopeus asetuksista
     final rate = await haePuhenopeus();
-    await _flutterTts.setSpeechRate(rate);
+    try {
+      await _flutterTts.setSpeechRate(rate).timeout(const Duration(seconds: 2), onTimeout: () => 0);
+    } catch (_) {}
 
-    // Päivitetään kieli automaattisesti tekstin perusteella, jos valittuna on 'auto'
-    await _paivitaKieliPuheelle(teksti: teksti);
+    // Päivitetään kieli ja paikallinen ääni automaattisesti tekstin perusteella
+    await _paivitaKieliPuheelle(teksti: teksti, ilmoitaPuuttuva: true);
+    if (_isDisposed || requestId != _playRequestId) return;
 
     _chunks = jaaTekstiOsiin(teksti);
     if (_chunks.isEmpty) return;
@@ -743,6 +1768,8 @@ class BookTtsService {
       currentWordNotifier.value = ensiSana.word;
       onWordSpoken?.call(ensiSana.word, ensiSana.start, ensiSana.end);
       final ratio = (ensiSana.start / teksti.length).clamp(0.0, 1.0);
+      _currentProgressRatio = ratio;
+      progressNotifier.value = ratio;
       onProgressRatio?.call(ratio, ensiSana.word);
     }
 
@@ -750,10 +1777,10 @@ class BookTtsService {
   }
 
   Future<void> _puhuNykyinenChunk({int aloitusOffsetInsideChunk = 0}) async {
+    if (_isDisposed) return;
     if (_currentChunkIndex >= _chunks.length) {
-      stateNotifier.value = BookTtsState.idle;
-      currentWordNotifier.value = '';
-      onPageFinished?.call();
+      _peruWatchdog();
+      await _ilmoitaSivuValmis();
       return;
     }
 
@@ -766,34 +1793,45 @@ class BookTtsService {
       _currentChunkSubOffset = 0;
     }
 
-    if (spokenText.trim().isEmpty) {
-      // Tyhjä pätkä, siirrytään seuraavaan
+    if (spokenText.trim().isEmpty || !RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(spokenText)) {
+      // Tyhjä tai vain välimerkkejä sisältävä pätkä -> siirrytään seuraavaan
       if (_currentChunkIndex + 1 < _chunks.length) {
         _currentChunkIndex++;
         await _puhuNykyinenChunk();
       } else {
-        stateNotifier.value = BookTtsState.idle;
+        _peruWatchdog();
+        await _ilmoitaSivuValmis();
       }
       return;
     }
 
     try {
-      await _flutterTts.setSpeechRate(speechRateNotifier.value);
-      await _flutterTts.speak(spokenText);
+      await _flutterTts
+          .setSpeechRate(speechRateNotifier.value)
+          .timeout(const Duration(seconds: 2), onTimeout: () => 0);
+      _kaynnistaWatchdog();
+      final res = await _flutterTts
+          .speak(spokenText)
+          .timeout(const Duration(seconds: 5), onTimeout: () => 0);
+      if (res != 1 && !_isDisposed && state == BookTtsState.playing && !_speechConfirmedStarted) {
+        await _kasitteleTtsVirhe('speak palautti $res');
+      }
     } catch (e) {
       debugPrint('Virhe speak-kutsussa: $e');
-      stateNotifier.value = BookTtsState.idle;
+      await _kasitteleTtsVirhe(e.toString());
     }
   }
 
   /// Pysäyttää puheen väliaikaisesti (Pause)
   Future<void> pause() async {
     if (state != BookTtsState.playing) return;
-    try {
-      await _flutterTts.stop();
-    } catch (_) {}
-    stateNotifier.value = BookTtsState.paused;
-    await tallennaTila();
+    _playRequestId++;
+    _peruWatchdog();
+    await _pysaytaMoottoriTarkoituksella();
+    if (!_isDisposed) {
+      stateNotifier.value = BookTtsState.paused;
+      await tallennaTila();
+    }
   }
 
   /// Jatkaa puhetta tauon jälkeen suoraan pysäytyssanasta eteenpäin
@@ -828,6 +1866,8 @@ class BookTtsService {
     onWordSpoken?.call(tulos.word, tulos.start, tulos.end);
     if (_currentFullText.isNotEmpty) {
       final ratio = (tulos.start / _currentFullText.length).clamp(0.0, 1.0);
+      _currentProgressRatio = ratio;
+      progressNotifier.value = ratio;
       onProgressRatio?.call(ratio, tulos.word);
     }
 
@@ -843,49 +1883,328 @@ class BookTtsService {
     }
   }
 
-  /// Rakentaa sivun alareunan pyöristetyn suorakaiteen, kun TTS-puhe on päällä tai kesken:
-  /// - Vasemmalla nuoli vasemmalle (-3 sanaa taaksepäin)
-  /// - Keskellä kovaäänisen/puheen kuvake
-  /// - Oikealla nuoli oikealle (+3 sanaa eteenpäin)
-  Widget rakennaAlapalkinOhjain() {
+  /// Laskee suhteellista kohtaa (0.0 .. 1.0) lähinnä olevan sanan tekstistä.
+  static ({int start, int end, String word})? laskeSanaSuhteesta(
+    String teksti,
+    double ratio,
+  ) {
+    if (teksti.trim().isEmpty) return null;
+    final clamped = ratio.clamp(0.0, 1.0);
+    final int targetOffset = ((teksti.length - 1) * clamped).round().clamp(0, teksti.length - 1);
+    return laskeSanaSiirtyma(teksti, targetOffset, 0);
+  }
+
+  /// Päivittää tekstin näkyvän selauskursorin ja vierityksen reaaliajassa
+  /// kun käyttäjä vetää puhekohdan liukusäädintä (käynnistämättä TTS-moottoria kesken vedon).
+  void esikatseleKohtaSuhteellisesti(double ratio) {
+    if (!isSpeechActive || _currentFullText.trim().isEmpty) return;
+    final tulos = laskeSanaSuhteesta(_currentFullText, ratio);
+    if (tulos == null) return;
+
+    final clamped = ratio.clamp(0.0, 1.0);
+    _currentWordStart = tulos.start;
+    _currentWordEnd = tulos.end;
+    _currentProgressRatio = clamped;
+    progressNotifier.value = clamped;
+    currentWordNotifier.value = tulos.word;
+    onWordSpoken?.call(tulos.word, tulos.start, tulos.end);
+    onProgressRatio?.call(clamped, tulos.word);
+  }
+
+  /// Siirtää puhutun kohdan suhteelliseen sijaintiin (0.0 .. 1.0) sivun/luvun sisällä.
+  /// Jos puhe on käynnissä, jatkaa lukemista heti valitun kohdan sanasta.
+  Future<void> siirryKohtaanSuhteellisesti(double ratio) async {
+    if (!isSpeechActive || _currentFullText.trim().isEmpty) return;
+    final tulos = laskeSanaSuhteesta(_currentFullText, ratio);
+    if (tulos == null) return;
+
+    final actualRatio = (tulos.start / _currentFullText.length).clamp(0.0, 1.0);
+    _currentWordStart = tulos.start;
+    _currentWordEnd = tulos.end;
+    _currentProgressRatio = actualRatio;
+    progressNotifier.value = actualRatio;
+    currentWordNotifier.value = tulos.word;
+    onWordSpoken?.call(tulos.word, tulos.start, tulos.end);
+    onProgressRatio?.call(actualRatio, tulos.word);
+
+    if (state == BookTtsState.playing) {
+      await aloitaTaiJatkaPuhetta(
+        teksti: _currentFullText,
+        bookPath: _currentBookPath,
+        pageNumber: _currentPageNumber,
+        aloitusOffset: tulos.start,
+      );
+    } else {
+      await tallennaTila();
+    }
+  }
+
+  /// Rakentaa sivun alareunan leijuvan TTS-ohjainpalkin, kun puhe on päällä tai tauolla:
+  /// - Ylärivillä näkyvä vedettävä puhekohdan selauskursori (Slider 0 % - 100 %) + aktiivinen sana
+  /// - Alarivillä: Backward (-3 sanaa) | Play/Pause | Keltainen Puheasetukset/Nopeus | Stop | Forward (+3 sanaa)
+  /// Tukee [compact]-tilaa ja [viewLabel]-tunnistetta 2-näkymän omille TTS-ohjaimille.
+  Widget rakennaAlapalkinOhjain({
+    VoidCallback? onResume,
+    bool compact = false,
+    String? viewLabel,
+  }) {
+    bool isDragging = false;
+    double dragValue = 0.0;
+
     return ValueListenableBuilder<BookTtsState>(
       valueListenable: stateNotifier,
       builder: (context, ttsState, _) {
         if (ttsState == BookTtsState.idle) return const SizedBox.shrink();
+        final bool isPlaying = ttsState == BookTtsState.playing;
+
         return Positioned(
-          bottom: 24,
-          left: 20,
-          right: 20,
+          bottom: compact ? 6 : 18,
+          left: compact ? 8 : 14,
+          right: compact ? 8 : 14,
           child: Center(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.85),
-                borderRadius: BorderRadius.circular(28),
-                boxShadow: const [
-                  BoxShadow(color: Colors.black26, blurRadius: 8, offset: Offset(0, 2)),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
-                    tooltip: '3 sanaa taaksepäin',
-                    onPressed: () => siirrySanoja(-3),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 10),
-                    child: Icon(Icons.record_voice_over, color: Colors.amberAccent, size: 22),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.arrow_forward, color: Colors.white, size: 22),
-                    tooltip: '3 sanaa eteenpäin',
-                    onPressed: () => siirrySanoja(3),
-                  ),
-                ],
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: compact ? 420 : 460),
+              child: StatefulBuilder(
+                builder: (ctx, setBarState) {
+                  return Container(
+                    padding: compact
+                        ? const EdgeInsets.fromLTRB(10, 4, 10, 2)
+                        : const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.88),
+                      borderRadius: BorderRadius.circular(compact ? 14 : 18),
+                      border: Border.all(
+                        color: isPlaying
+                            ? Colors.amberAccent.withValues(alpha: 0.65)
+                            : Colors.white24,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(color: Colors.black38, blurRadius: 10, offset: Offset(0, 3)),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // 1. Näkyvä vedettävä puhekohdan selauskursori (Slider)
+                        ValueListenableBuilder<double>(
+                          valueListenable: progressNotifier,
+                          builder: (context, progress, _) {
+                            final double sliderVal =
+                                (isDragging ? dragValue : progress).clamp(0.0, 1.0);
+                            final int percent = (sliderVal * 100).round();
+
+                            return Row(
+                              children: [
+                                if (viewLabel != null && viewLabel.isNotEmpty) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                    margin: const EdgeInsets.only(right: 5),
+                                    decoration: BoxDecoration(
+                                      color: isPlaying
+                                          ? Colors.amberAccent.withValues(alpha: 0.25)
+                                          : Colors.white12,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      viewLabel,
+                                      style: TextStyle(
+                                        color: isPlaying ? Colors.amberAccent : Colors.white70,
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                SizedBox(
+                                  width: 34,
+                                  child: Text(
+                                    '$percent%',
+                                    style: const TextStyle(
+                                      color: Colors.amberAccent,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      trackHeight: compact ? 3.5 : 4.0,
+                                      activeTrackColor: Colors.amberAccent,
+                                      inactiveTrackColor: Colors.white24,
+                                      thumbColor: Colors.amber,
+                                      overlayColor: Colors.amber.withValues(alpha: 0.22),
+                                      thumbShape: RoundSliderThumbShape(
+                                        enabledThumbRadius: compact ? 6.5 : 8.0,
+                                      ),
+                                      overlayShape: RoundSliderOverlayShape(
+                                        overlayRadius: compact ? 12.0 : 15.0,
+                                      ),
+                                    ),
+                                    child: Slider(
+                                      value: sliderVal,
+                                      min: 0.0,
+                                      max: 1.0,
+                                      onChangeStart: (v) {
+                                        setBarState(() {
+                                          isDragging = true;
+                                          dragValue = v;
+                                        });
+                                      },
+                                      onChanged: (v) {
+                                        setBarState(() {
+                                          dragValue = v;
+                                        });
+                                        esikatseleKohtaSuhteellisesti(v);
+                                      },
+                                      onChangeEnd: (v) {
+                                        setBarState(() {
+                                          isDragging = false;
+                                          dragValue = v;
+                                        });
+                                        siirryKohtaanSuhteellisesti(v);
+                                      },
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                ValueListenableBuilder<String>(
+                                  valueListenable: currentWordNotifier,
+                                  builder: (context, word, _) {
+                                    final clean = word.trim();
+                                    return ConstrainedBox(
+                                      constraints: BoxConstraints(maxWidth: compact ? 74 : 92),
+                                      child: Text(
+                                        clean.isNotEmpty ? clean : '...',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        textAlign: TextAlign.right,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 11,
+                                          fontStyle: FontStyle.italic,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                        // 2. Ohjauspainikkeet: Backward | Play/Pause | Keltainen Puhenopeus & Kieli | Stop | Forward
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
+                              tooltip: '3 sanaa taaksepäin',
+                              onPressed: () => siirrySanoja(-3),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(
+                                isPlaying
+                                    ? Icons.pause_circle_filled
+                                    : Icons.play_circle_filled,
+                                color: isPlaying ? Colors.lightBlueAccent : Colors.lightGreenAccent,
+                                size: 28,
+                              ),
+                              tooltip: isPlaying ? 'Tauko (Pause)' : 'Jatka puhetta (Play)',
+                              onPressed: () {
+                                if (isPlaying) {
+                                  pause();
+                                } else if (onResume != null) {
+                                  onResume();
+                                } else {
+                                  resume();
+                                }
+                              },
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(
+                                Icons.record_voice_over,
+                                color: Colors.amberAccent,
+                                size: 26,
+                              ),
+                              tooltip: 'Puhenopeus, kieli ja äänipaketit',
+                              onPressed: () async {
+                                final valittu = await avaaKielivalikko(context);
+                                if (valittu != null && context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Puhekieleksi asetettu: $valittu'),
+                                      duration: const Duration(seconds: 2),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.stop_circle, color: Colors.redAccent, size: 26),
+                              tooltip: 'Pysäytä puhe (Stop)',
+                              onPressed: () => stop(),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.arrow_forward, color: Colors.white, size: 22),
+                              tooltip: '3 sanaa eteenpäin',
+                              onPressed: () => siirrySanoja(3),
+                            ),
+                          ],
+                        ),
+                        // 3. Aktiivisen uniajastimen tilamerkki (jos asetettu)
+                        ValueListenableBuilder<Duration?>(
+                          valueListenable: sleepTimerRemainingNotifier,
+                          builder: (context, remaining, _) {
+                            return ValueListenableBuilder<bool>(
+                              valueListenable: sleepAtEndOfChapterNotifier,
+                              builder: (context, endOfChapter, _) {
+                                if (remaining == null && !endOfChapter) {
+                                  return const SizedBox.shrink();
+                                }
+                                final label = remaining != null
+                                    ? 'Uniajastin: ${muotoileUniajastin(remaining)}'
+                                    : 'Uniajastin: luvun loppuun';
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: InkWell(
+                                    onTap: peruutaUniajastin,
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.indigo.withValues(alpha: 0.45),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: Colors.indigoAccent.withValues(alpha: 0.5)),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.bedtime, color: Colors.amberAccent, size: 13),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            label,
+                                            style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          const Icon(Icons.close, color: Colors.white70, size: 12),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -894,60 +2213,176 @@ class BookTtsService {
     );
   }
 
+  static Widget _rakennaUniajastinValitsin(BookTtsService tts) {
+    return ValueListenableBuilder<Duration?>(
+      valueListenable: tts.sleepTimerRemainingNotifier,
+      builder: (context, remaining, _) {
+        return ValueListenableBuilder<bool>(
+          valueListenable: tts.sleepAtEndOfChapterNotifier,
+          builder: (context, endOfChapter, _) {
+            final bool active = remaining != null || endOfChapter;
+            return Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.indigo.shade50.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.indigo.shade200),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.bedtime, color: Colors.indigo.shade700, size: 18),
+                      const SizedBox(width: 6),
+                      const Text(
+                        'Uniajastin (Sleep Timer)',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                      ),
+                      const Spacer(),
+                      if (remaining != null)
+                        Text(
+                          muotoileUniajastin(remaining),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.indigo.shade800,
+                          ),
+                        )
+                      else if (endOfChapter)
+                        Text(
+                          'Luvun loppu',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.indigo.shade800,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Pois', style: TextStyle(fontSize: 11)),
+                        selected: !active,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => tts.peruutaUniajastin(),
+                      ),
+                      for (final mins in [15, 30, 45, 60])
+                        ChoiceChip(
+                          label: Text('$mins min', style: const TextStyle(fontSize: 11)),
+                          selected: remaining != null &&
+                              remaining.inMinutes >= mins - 1 &&
+                              remaining.inMinutes <= mins,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => tts.asetaUniajastin(Duration(minutes: mins)),
+                        ),
+                      ChoiceChip(
+                        label: const Text('Luvun loppuun', style: TextStyle(fontSize: 11)),
+                        selected: endOfChapter,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => tts.asetaUniajastinLuvunLoppuun(true),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   /// Lopettaa puhemoodin kokonaan (Stop)
   Future<void> stop() async {
-    try {
-      await _flutterTts.stop();
-    } catch (_) {}
-    stateNotifier.value = BookTtsState.idle;
-    currentWordNotifier.value = '';
+    _playRequestId++;
+    _peruWatchdog();
+    peruutaUniajastin();
+    // Pysäytetään yhteinen natiivi TTS-moottori vain, jos tämä instanssi on aktiivinen
+    // (jottei toisen näkymän tauotetun tilan Stop katkaise toisen näkymän käynnissä olevaa puhetta).
+    if (identical(_activeInstance, this) || state == BookTtsState.playing) {
+      await _pysaytaMoottoriTarkoituksella();
+    }
+    if (!_isDisposed) {
+      stateNotifier.value = BookTtsState.idle;
+      currentWordNotifier.value = '';
+      progressNotifier.value = 0.0;
+    }
     _chunks = [];
     _currentChunkIndex = 0;
     _currentChunkSubOffset = 0;
     _currentWordStart = 0;
     _currentWordEnd = 0;
-    await nollaaTallennettuTila(_currentBookPath);
+    _currentProgressRatio = 0.0;
+    await nollaaTallennettuTila(_currentBookPath, suffix: storageKeySuffix);
   }
 
-  /// Tallentaa puhetilan levylle poistuttaessa kirjasta
+  /// Tallentaa puhetilan levylle poistuttaessa kirjasta tai sovelluksen siirtyessä taustalle.
+  /// Kaikki tila-arvot luetaan synkronisesti ennen await-kutsuja, jotta heti perään kutsuttu
+  /// dispose() ei voi keskeyttää tai häiritä tallennusta.
   Future<void> tallennaTila() async {
-    if (_currentBookPath.isEmpty) return;
+    if (_currentBookPath.isEmpty || _isDisposed) return;
+
+    final String bookPath = _currentBookPath;
+    final String suffix = storageKeySuffix;
+    final bool aktiivinen = isSpeechActive && _currentFullText.trim().isNotEmpty;
+    final bool paused = isPaused;
+    final int wordStart = _currentWordStart;
+    final String word = currentWord.trim().isNotEmpty
+        ? currentWord.trim()
+        : (aktiivinen
+            ? (laskeSanaSiirtyma(_currentFullText, wordStart, 0)?.word ?? '')
+            : '');
+    final int pageNumber = _currentPageNumber;
+    final String lang = _selectedLanguageCode;
+    final double progress = _currentFullText.isNotEmpty
+        ? (wordStart / _currentFullText.length).clamp(0.0, 1.0)
+        : _currentProgressRatio;
+
     try {
       final prefs = await SharedPreferences.getInstance();
-      final key = _hashPath(_currentBookPath);
-      final bool aktiivinen = isSpeechActive && _currentFullText.trim().isNotEmpty;
-      final bool paused = isPaused;
+      final key = _hashPath(bookPath, suffix: suffix);
 
       await prefs.setBool('tts_active_$key', aktiivinen);
       await prefs.setBool('tts_paused_$key', paused);
-      await prefs.setInt('tts_offset_$key', _currentWordStart);
-      await prefs.setString('tts_word_$key', currentWord);
-      await prefs.setInt('tts_page_$key', _currentPageNumber);
-      await prefs.setString('tts_lang_$key', _selectedLanguageCode);
+      await prefs.setInt('tts_offset_$key', wordStart);
+      await prefs.setString('tts_word_$key', word);
+      await prefs.setInt('tts_page_$key', pageNumber);
+      await prefs.setString('tts_lang_$key', lang);
+      await prefs.setDouble('tts_progress_$key', progress);
     } catch (_) {}
   }
 
   /// Nollaa tallennetun puhetilan
-  Future<void> nollaaTallennettuTila(String bookPath) async {
+  Future<void> nollaaTallennettuTila(String bookPath, {String suffix = ''}) async {
     if (bookPath.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final key = _hashPath(bookPath);
+      final key = _hashPath(bookPath, suffix: suffix);
       await prefs.remove('tts_active_$key');
       await prefs.remove('tts_paused_$key');
       await prefs.remove('tts_offset_$key');
       await prefs.remove('tts_word_$key');
       await prefs.remove('tts_page_$key');
       await prefs.remove('tts_lang_$key');
+      await prefs.remove('tts_progress_$key');
     } catch (_) {}
   }
 
   /// Palauttaa tallennetun puhetilan kirjaa avattaessa
-  static Future<Map<String, dynamic>?> haeTallennettuTila(String bookPath) async {
+  static Future<Map<String, dynamic>?> haeTallennettuTila(
+    String bookPath, {
+    String suffix = '',
+  }) async {
     if (bookPath.isEmpty) return null;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final key = _hashPath(bookPath);
+      final key = _hashPath(bookPath, suffix: suffix);
       final bool? aktiivinen = prefs.getBool('tts_active_$key');
       if (aktiivinen == true) {
         return {
@@ -957,14 +2392,17 @@ class BookTtsService {
           'word': prefs.getString('tts_word_$key') ?? '',
           'page': prefs.getInt('tts_page_$key') ?? 1,
           'lang': prefs.getString('tts_lang_$key') ?? 'auto',
+          'progress': prefs.getDouble('tts_progress_$key') ?? 0.0,
         };
       }
     } catch (_) {}
     return null;
   }
 
-  /// Asettaa tilan palautetun tilan mukaan ilman suoraa puheen aloitusta
-  void asetaPalautettuTila({
+  /// Asettaa tallennetun puhetilan ja ratkaisee tarkan sanan sekä suhteellisen sijainnin.
+  /// Asettaa [stateNotifier]-tilan ennen [currentWordNotifier]-päivitystä, jotta korostus
+  /// näkyy heti ensimmäisestä ruudusta lähtien. Palauttaa ratkaistun sanan ja sijainnin.
+  ({int start, int end, String word, double ratio})? asetaPalautettuTila({
     required String bookPath,
     required int pageNumber,
     required String teksti,
@@ -979,20 +2417,55 @@ class BookTtsService {
     _selectedLanguageCode = lang;
     if (teksti.trim().isEmpty) {
       stateNotifier.value = BookTtsState.idle;
-      return;
+      currentWordNotifier.value = '';
+      progressNotifier.value = 0.0;
+      return null;
     }
-    _currentWordStart = (offset >= 0 && offset < teksti.length) ? offset : 0;
-    currentWordNotifier.value = word;
-    stateNotifier.value = BookTtsState.paused;
+    final int clampedOffset = (offset >= 0 && offset < teksti.length) ? offset : 0;
+    final sanaTieto = laskeSanaSiirtyma(teksti, clampedOffset, 0);
+    final String resolvedWord = word.trim().isNotEmpty
+        ? word.trim()
+        : (sanaTieto?.word ?? '');
+    _currentWordStart = sanaTieto?.start ?? clampedOffset;
+    _currentWordEnd = sanaTieto?.end ?? (_currentWordStart + resolvedWord.length);
+    _currentProgressRatio = (_currentWordStart / teksti.length).clamp(0.0, 1.0);
+    progressNotifier.value = _currentProgressRatio;
+    stateNotifier.value = wasPaused ? BookTtsState.paused : BookTtsState.playing;
+    currentWordNotifier.value = resolvedWord;
     _paivitaKieliPuheelle(teksti: teksti);
+    return (
+      start: _currentWordStart,
+      end: _currentWordEnd,
+      word: resolvedWord,
+      ratio: _currentProgressRatio,
+    );
   }
 
   void dispose() {
+    _isDisposed = true;
+    _peruWatchdog();
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    stateNotifier.removeListener(_paivitaMediaSession);
     speechRateNotifier.removeListener(_onGlobalSpeechRateChanged);
-    try {
-      _flutterTts.stop();
-    } catch (_) {}
+    if (identical(_activeInstance, this)) {
+      _activeInstance = null;
+      if (Platform.isAndroid) {
+        try {
+          _ttsMediaChannel
+              .invokeMethod('updateMediaState', {'state': 'idle', 'title': ''})
+              .then((_) {}, onError: (_) {});
+        } catch (_) {}
+      }
+      try {
+        _intentionalStop = true;
+        _flutterTts.stop().then((_) {}, onError: (_) {});
+      } catch (_) {}
+    }
     stateNotifier.dispose();
     currentWordNotifier.dispose();
+    progressNotifier.dispose();
+    sleepTimerRemainingNotifier.dispose();
+    sleepAtEndOfChapterNotifier.dispose();
   }
 }

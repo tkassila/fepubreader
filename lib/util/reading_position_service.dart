@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../data/indexed_book_scanner.dart';
+import 'book_storage_service.dart';
 
 /// Yksittäisen kirjan tallennettu lukukohta
 class ReadingPosition {
@@ -47,7 +48,46 @@ class ReadingPositionService {
   static bool _onTallennettavaaLevylle = false;
 
   static String _hashPath(String path) {
-    return sha256.convert(utf8.encode(path)).toString().substring(0, 32);
+    final canonical = BookStorageService.normalisoiTunniste(path);
+    return sha256.convert(utf8.encode(canonical)).toString().substring(0, 32);
+  }
+
+  /// Synkroninen haku suoraan SharedPreferencesistä koskematta aktiiviseen
+  /// muistivälimuistiin tai kirja_indeksi.jsoniin (käytetään esim. skannauksessa).
+  static ReadingPosition? haeTallennettuLukukohtaSynkronisesti(
+    String bookPath,
+    SharedPreferences prefs,
+  ) {
+    try {
+      final key = _hashPath(bookPath);
+      final page = prefs.getInt('readpos_page_$key');
+      final scroll = prefs.getDouble('readpos_scroll_$key');
+      final time = prefs.getInt('readpos_time_$key');
+
+      if (page != null && page > 0) {
+        return ReadingPosition(
+          bookPath: bookPath,
+          pageNumber: page,
+          scrollOffsetRatio: scroll ?? 0.0,
+          timestamp: time ?? 0,
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Hakee tallennetun lukukohdan suoraan SharedPreferencesistä koskematta
+  /// aktiiviseen muistivälimuistiin tai kirja_indeksi.jsoniin.
+  static Future<ReadingPosition?> haeTallennettuLukukohtaPrefseista(
+    String bookPath, {
+    SharedPreferences? prefs,
+  }) async {
+    try {
+      final resolvedPrefs = prefs ?? await SharedPreferences.getInstance();
+      return haeTallennettuLukukohtaSynkronisesti(bookPath, resolvedPrefs);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Hakee kyseisen kirjan viimeisimmän tallennetun lukukohdan.

@@ -11,6 +11,7 @@ class PdfMetadataResult {
   final int publishYear;
   final List<String> tags;
   final String detectedCharset;
+  final String language;
   final bool savedToPdf;
   final String? error;
 
@@ -23,6 +24,7 @@ class PdfMetadataResult {
     this.publishYear = 0,
     this.tags = const [],
     this.detectedCharset = '',
+    this.language = '',
     this.savedToPdf = false,
     this.error,
   });
@@ -42,6 +44,7 @@ class PdfMetadataResult {
       publishYear: (map['publishYear'] as num?)?.toInt() ?? 0,
       tags: tagsList,
       detectedCharset: (map['detectedCharset'] ?? '').toString(),
+      language: (map['language'] ?? '').toString(),
       savedToPdf: map['savedToPdf'] == true,
       error: map['error']?.toString(),
     );

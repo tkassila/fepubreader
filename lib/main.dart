@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'dart:io';
 
+import './util/book_storage_service.dart';
 import './util/permission_helper.dart';
 // Tuodaan kaikki aiemmin luodut komponentit projektistasi
 import './view/list_book_page.dart';
@@ -67,24 +68,32 @@ void main() async {
   // Varmistetaan, että Flutter-ympäristö on valmis ennen asynkronisia kutsuja
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Pyydetään laitteen tallennustilaoikeus (Kaikkien tiedostojen hallinta) /Books-kansiota varten
-  await PermissionHelper.pyydaTallennustilaOikeus();
-
   // 1. Haetaan ja luodaan sisäisen muistin /Books-kansio
   final String kirjakansioPolku = await _haeTaiLuoBooksKansio();
 
-  // 2. Migroidaan mahdolliset aiemmat kirjat vanhoista kansioista /Books-kansioon
-  await _migroiVanhatKirjatJosTarpeen(kirjakansioPolku);
+  // 2. Alustetaan hybriditallennuspalvelu (SAF Android 11+ / suoraluku vanhemmille)
+  await BookStorageService.instance.alusta(kirjakansioPolku);
 
-  // 3. Tarkistetaan muistista, onko jokin kirja jäänyt viimeksi kesken
+  // Pyydetään laitteen tallennustilaoikeus vain jos SAF-kansio ei ole jo käytössä
+  if (!BookStorageService.instance.isSafMode) {
+    await PermissionHelper.pyydaTallennustilaOikeus();
+  }
+
+  // 3. Migroidaan mahdolliset aiemmat kirjat vanhoista kansioista /Books-kansioon
+  if (!BookStorageService.instance.isSafMode) {
+    await _migroiVanhatKirjatJosTarpeen(kirjakansioPolku);
+  }
+
+  // 4. Tarkistetaan muistista, onko jokin kirja jäänyt viimeksi kesken
   final prefs = await SharedPreferences.getInstance();
   String? viimeisinKirjaPolku = prefs.getString('viimeksi_luettu_polku');
   int viimeisinSivu = prefs.getInt('viimeksi_luettu_sivu') ?? 1;
   double viimeisinOffset = prefs.getDouble('viimeksi_luettu_offset') ?? 0.0;
   bool? oliPdf = prefs.getBool('viimeksi_luettu_olipdf');
 
-  // Varmistetaan vielä, että kyseinen tiedosto on edelleen olemassa levyllä
-  bool kirjaLoytyy = viimeisinKirjaPolku != null && File(viimeisinKirjaPolku).existsSync();
+  // Varmistetaan vielä, että kyseinen tiedosto on edelleen olemassa (suoraluku tai SAF)
+  bool kirjaLoytyy = viimeisinKirjaPolku != null &&
+      await BookStorageService.instance.tiedostoOlemassa(viimeisinKirjaPolku);
 
   runApp(Lukusovellus(
     kirjakansioPolku: kirjakansioPolku,

@@ -291,6 +291,8 @@ class SelectionControlPanel extends StatelessWidget {
   final VoidCallback? onCopy;
   final VoidCallback? onWebSearch;
   final VoidCallback? onAiSearch;
+  final VoidCallback? onTranslate;
+  final VoidCallback? onReadFromHere;
   final VoidCallback? onBookmark;
   final VoidCallback? onMetaotsikko;
   final VoidCallback? onDismiss;
@@ -303,6 +305,8 @@ class SelectionControlPanel extends StatelessWidget {
     this.onCopy,
     this.onWebSearch,
     this.onAiSearch,
+    this.onTranslate,
+    this.onReadFromHere,
     this.onBookmark,
     this.onMetaotsikko,
     this.onDismiss,
@@ -422,9 +426,11 @@ class SelectionControlPanel extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
 
-                // Alarivi: Pikatoiminnot (Kopioi, Verkkohaku, Tekoäly, Kirjanmerkki)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                // Alarivi: Pikatoiminnot (Kopioi, Verkkohaku, Tekoäly, Käännä, Lue tästä, Kirjanmerkki, Metaotsikkoon)
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.center,
                   children: [
                     _ActionButton(
                       icon: Icons.copy,
@@ -445,6 +451,20 @@ class SelectionControlPanel extends StatelessWidget {
                       isAccent: true,
                       onTap: onAiSearch,
                     ),
+                    if (onTranslate != null)
+                      _ActionButton(
+                        icon: Icons.translate,
+                        label: 'Käännä',
+                        color: Colors.indigoAccent,
+                        onTap: onTranslate,
+                      ),
+                    if (onReadFromHere != null)
+                      _ActionButton(
+                        icon: Icons.record_voice_over,
+                        label: 'Lue tästä',
+                        color: Colors.orangeAccent,
+                        onTap: onReadFromHere,
+                      ),
                     if (onBookmark != null)
                       _ActionButton(
                         icon: Icons.bookmark_add,

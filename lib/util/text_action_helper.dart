@@ -96,12 +96,101 @@ class TextActionHelper {
     );
   }
 
-  /// Näyttää pikavalikon valitulle tekstille (Kopioi, Verkkohaku, Tekoälyhaku, Kirjanmerkki)
+  /// Avaa pikakäännöksen (Google Translate) tai sanakirjan (Wiktionary) valitulle sanalle/lauseelle
+  static Future<void> avaaKaannosTaiSanakirja(BuildContext context, String text) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+
+    final bool yksittainenSana = !clean.contains(RegExp(r'\s+'));
+
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.translate, color: Colors.indigo),
+                  const SizedBox(width: 8),
+                  const Text(
+                    'Käännös ja sanakirja',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 20),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              Text(
+                '"$clean"',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.grey.shade700),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.g_translate, color: Colors.blue),
+                title: const Text('Käännä suomeksi (Google Kääntäjä)'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final uri = Uri.parse(
+                    'https://translate.google.com/?sl=auto&tl=fi&text=${Uri.encodeComponent(clean)}&op=translate',
+                  );
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                },
+              ),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.menu_book, color: Colors.teal),
+                title: Text(
+                  yksittainenSana
+                      ? 'Sanakirja (Sanakirja.org)'
+                      : 'Sanakirjahaku (Sanakirja.org)',
+                ),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final uri = Uri.parse(
+                    'https://www.sanakirja.org/search.php?q=${Uri.encodeComponent(clean)}',
+                  );
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                },
+              ),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.public, color: Colors.deepPurple),
+                title: const Text('Wiktionary (määritelmä ja käännökset)'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final uri = Uri.parse(
+                    'https://en.wiktionary.org/wiki/${Uri.encodeComponent(clean.toLowerCase())}',
+                  );
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Näyttää pikavalikon valitulle tekstille (Kopioi, Verkkohaku, Tekoälyhaku, Käännä, Lue tästä, Kirjanmerkki)
   static void naytaValintaPikavalikko(
     BuildContext context,
     String text, {
     VoidCallback? onLisaaKirjanmerkki,
     VoidCallback? onAsetaMetaotsikoksi,
+    VoidCallback? onLueTasta,
   }) {
     final clean = text.trim();
     if (clean.isEmpty) return;
@@ -167,6 +256,31 @@ class TextActionHelper {
                         avaaTekoalyhaku(context, clean);
                       },
                     ),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.indigo.shade600,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.translate, size: 16),
+                      label: const Text('Käännä'),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        avaaKaannosTaiSanakirja(context, clean);
+                      },
+                    ),
+                    if (onLueTasta != null)
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.deepOrange.shade600,
+                          foregroundColor: Colors.white,
+                        ),
+                        icon: const Icon(Icons.record_voice_over, size: 16),
+                        label: const Text('Lue tästä'),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          onLueTasta();
+                        },
+                      ),
                     if (onLisaaKirjanmerkki != null)
                       ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(

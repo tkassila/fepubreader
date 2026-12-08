@@ -12,3 +12,4 @@
 -keep class com.tom_roush.pdfbox.** { *; }
 -keep class org.mozilla.universalchardet.** { *; }
 -keep class com.metait.fepubreader.PdfMetadataFixer { *; }
+-keep class com.metait.fepubreader.SafStorageHandler { *; }
