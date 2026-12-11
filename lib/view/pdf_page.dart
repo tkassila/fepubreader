@@ -64,6 +64,9 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
   String? _valintaIlmoitus;
   Timer? _ilmoitusAjastin;
   String _viimeisinValittuTeksti = '';
+  int? _viimeisinValittuPdfSivu;
+  int? _viimeisinValittuPdfCharStart;
+  int? _viimeisinValittuPdfRawLen;
 
   // Puhepalvelut (TTS) erikseen näkymille 1 ja 2 (kummallakin oma puhekohta, korostus ja keskitys)
   late final BookTtsService _ttsService;
@@ -251,7 +254,7 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     int ohitetut = 0;
     while (nextPage <= _yhteensaSivuja && ohitetut < 5) {
       final rawText = await _haePdfSivunTeksti(nextPage, viewIndex: viewIndex);
-      final cleaned = BookTtsService.valmisteleTekstiPuheeksi(rawText);
+      final cleaned = BookTtsService.valmistelePdfTekstiPuheeksi(rawText);
       if (cleaned.isNotEmpty) {
         nextText = cleaned;
         break;
@@ -379,6 +382,9 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
       pageLeft: pageLayout.left,
       pageRight: pageLayout.right,
       lineWidth: lineDocWidth,
+      viewportHeight: visibleRect.height,
+      pageTop: pageLayout.top,
+      pageBottom: pageLayout.bottom,
     );
 
     if (pakota || keskitys.shouldMove) {
@@ -577,7 +583,7 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     }
 
     final rawText = await _haePdfSivunTeksti(savedPage, viewIndex: viewIndex);
-    final text = BookTtsService.valmisteleTekstiPuheeksi(rawText);
+    final text = BookTtsService.valmistelePdfTekstiPuheeksi(rawText);
     if (!mounted || text.isEmpty) return;
 
     // Näkymä 1 alkaa puhua automaattisesti; näkymä 2 palautetaan taukotilaan jos näkymä 1 jo puhuu
@@ -623,10 +629,89 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _aloitaPuheNykyiseltaSivulta({int startOffset = 0, int viewIndex = 1}) async {
+  /// Listaa kaikki PDF-sivunumerot (1-pohjaiset), jotka leikkaavat parhaillaan näkyvää aluetta.
+  List<int> _haeNakyvatPdfSivut(int viewIndex) {
+    final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
+    if (!ctrl.isReady) return const [];
+    try {
+      final Rect visible = ctrl.visibleRect;
+      final List<Rect> layouts = ctrl.layout.pageLayouts;
+      final List<int> sivut = [];
+      for (int i = 0; i < layouts.length; i++) {
+        final r = layouts[i];
+        if (r.bottom > visible.top + 0.5 && r.top < visible.bottom - 0.5) {
+          sivut.add(i + 1);
+        }
+      }
+      return sivut;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Ratkaisee TTS:lle oikean näkyvän PDF-sivun viewportin ja sivulayoutien perusteella
+  /// (korjaa pdfrx:n sticky-sivulogiikan, kun käyttäjä on vierittänyt seuraavan sivun
+  /// yläosan näkyviin ja painaa Start/Play).
+  int _ratkaiseTtsSivuPdf(int viewIndex) {
+    final tts = viewIndex == 1 ? _ttsService : _ttsService2;
+    final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
+    final int fallback = viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    if (!ctrl.isReady) return fallback;
+    try {
+      final Rect visible = ctrl.visibleRect;
+      final List<Rect> layouts = ctrl.layout.pageLayouts;
+      if (layouts.isEmpty) return ctrl.pageNumber ?? fallback;
+      final int? edellinenTtsSivu = tts.currentPageNumber > 0
+          ? tts.currentPageNumber
+          : (tts.lastStoppedPageNumber > 0 ? tts.lastStoppedPageNumber : null);
+      final bounds = layouts
+          .map((r) => (top: r.top, bottom: r.bottom))
+          .toList(growable: false);
+      return BookNavigationHelper.ratkaiseNakyvaPdfSivu(
+        viewportTop: visible.top,
+        viewportBottom: visible.bottom,
+        pageBounds: bounds,
+        fallbackSivu: ctrl.pageNumber ?? fallback,
+        edellinenTtsSivu: edellinenTtsSivu,
+      );
+    } catch (_) {
+      return ctrl.pageNumber ?? fallback;
+    }
+  }
+
+  void _paivitaNykyinenPdfSivuJosMuuttui(int viewIndex, int uusiSivu) {
+    if (uusiSivu < 1) return;
+    final int vanha = viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    if (vanha == uusiSivu) return;
+    if (mounted) {
+      setState(() {
+        if (viewIndex == 1) {
+          _nykyinenSivu = uusiSivu;
+        } else {
+          _nykyinenSivu2 = uusiSivu;
+        }
+      });
+    } else {
+      if (viewIndex == 1) {
+        _nykyinenSivu = uusiSivu;
+      } else {
+        _nykyinenSivu2 = uusiSivu;
+      }
+    }
+    if (viewIndex == 1) {
+      ReadingPositionService.paivitaLukukohtaMuistissa(
+        bookPath: widget.tiedostoPolku,
+        pageNumber: uusiSivu,
+        isPdf: true,
+      );
+    }
+  }
+
+  Future<void> _aloitaPuheNykyiseltaSivulta({int startOffset = 0, int viewIndex = 1, int? pakotaSivu}) async {
     _asetaAktiivinenNakyma(viewIndex);
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
-    final int sivu = viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    final int sivu = pakotaSivu ?? _ratkaiseTtsSivuPdf(viewIndex);
+    _paivitaNykyinenPdfSivuJosMuuttui(viewIndex, sivu);
     if (viewIndex == 1) {
       _lastPdfMatchIndex1 = -1;
       _lastPdfMatchPage1 = sivu;
@@ -635,7 +720,7 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
       _lastPdfMatchPage2 = sivu;
     }
     final rawText = await _haePdfSivunTeksti(sivu, viewIndex: viewIndex);
-    final text = BookTtsService.valmisteleTekstiPuheeksi(rawText);
+    final text = BookTtsService.valmistelePdfTekstiPuheeksi(rawText);
     if (text.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -656,9 +741,9 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
   void _jatkaPuhetta([int viewIndex = 1]) {
     _asetaAktiivinenNakyma(viewIndex);
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
-    final int sivu = viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    final int sivu = _ratkaiseTtsSivuPdf(viewIndex);
     if (tts.currentFullText.trim().isEmpty || tts.currentPageNumber != sivu) {
-      _aloitaPuheNykyiseltaSivulta(viewIndex: viewIndex);
+      _aloitaPuheNykyiseltaSivulta(viewIndex: viewIndex, pakotaSivu: sivu);
       return;
     }
     _keskitaPdfTtsSanaan(viewIndex, pakota: true);
@@ -749,6 +834,9 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
       _valintaIlmoitus = null;
       _progressiveResult = null;
       _viimeisinValittuTeksti = '';
+      _viimeisinValittuPdfSivu = null;
+      _viimeisinValittuPdfCharStart = null;
+      _viimeisinValittuPdfRawLen = null;
     });
   }
 
@@ -850,12 +938,69 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     }
   }
 
-  /// Aloittaa TTS-luvun suoraan valitusta tekstikohdasta nykyisellä PDF-sivulla ("Lue tästä").
   /// Aloittaa PDF:ssä TTS-luvun suoraan valitusta tekstikohdasta ("Lue tästä") valitussa näkymässä.
-  Future<void> _aloitaPuheValitustaTekstista(String valittuTeksti, {int viewIndex = 1}) async {
+  /// Käyttää ensisijaisesti valinnan tarkkaa PDF-sivunumeroa ([pakotaSivu]) ja merkkioffsetia
+  /// `getSelectedTextRanges()`-tuloksesta, jotta lukeminen alkaa täsmälleen maalatulta sivulta
+  /// ja sanasta vaikka yläpuolinen sivu näkyisi yhä osittain ruudulla.
+  Future<void> _aloitaPuheValitustaTekstista(
+    String valittuTeksti, {
+    int viewIndex = 1,
+    int? pakotaSivu,
+    int? rawCharStart,
+    int? rawFullTextLength,
+  }) async {
     _asetaAktiivinenNakyma(viewIndex);
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
-    final int sivu = viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    int sivu = pakotaSivu ?? _ratkaiseTtsSivuPdf(viewIndex);
+    String rawText = await _haePdfSivunTeksti(sivu, viewIndex: viewIndex);
+    String text = BookTtsService.valmistelePdfTekstiPuheeksi(rawText);
+
+    final double vihje = (rawCharStart != null &&
+            rawFullTextLength != null &&
+            rawFullTextLength > 0)
+        ? (rawCharStart / rawFullTextLength).clamp(0.0, 1.0)
+        : 0.0;
+
+    int offset = BookTtsService.etsiValitunTekstinOffset(
+      text,
+      valittuTeksti,
+      vihjeRatio: vihje,
+    );
+
+    // Varaverkko: jos valinnan sivunumeroa ei saatu delegaatilta eikä valittu teksti
+    // löytynyt oletussivulta, etsitään se muilta parhaillaan ruudulla näkyviltä sivuilta.
+    final cleanValinta = valittuTeksti.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    final bool loytyiOletussivulta = cleanValinta.isEmpty ||
+        text.toLowerCase().contains(
+            cleanValinta.length > 30 ? cleanValinta.substring(0, 30) : cleanValinta) ||
+        offset > 0;
+    if (pakotaSivu == null && !loytyiOletussivulta && cleanValinta.isNotEmpty) {
+      final nakyvatSivut = _haeNakyvatPdfSivut(viewIndex);
+      for (final ehdokasSivu in nakyvatSivut) {
+        if (ehdokasSivu == sivu) continue;
+        final candRaw = await _haePdfSivunTeksti(ehdokasSivu, viewIndex: viewIndex);
+        final candText = BookTtsService.valmistelePdfTekstiPuheeksi(candRaw);
+        if (candText.isEmpty) continue;
+        final probe = cleanValinta.length > 30 ? cleanValinta.substring(0, 30) : cleanValinta;
+        final firstWord = cleanValinta.split(' ').first;
+        if (candText.toLowerCase().contains(probe) ||
+            (firstWord.length >= 3 && candText.toLowerCase().contains(firstWord))) {
+          sivu = ehdokasSivu;
+          rawText = candRaw;
+          text = candText;
+          offset = BookTtsService.etsiValitunTekstinOffset(text, valittuTeksti);
+          break;
+        }
+      }
+      // Jos mikään muu näkyvä sivu ei täsmännyt, palautetaan alkuperäisen sivun rawText
+      if (sivu == (viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2)) {
+        await _haePdfSivunTeksti(sivu, viewIndex: viewIndex);
+      }
+    }
+
+    if (text.isEmpty || !mounted) return;
+
+    _paivitaNykyinenPdfSivuJosMuuttui(viewIndex, sivu);
     if (viewIndex == 1) {
       _lastPdfMatchIndex1 = -1;
       _lastPdfMatchPage1 = sivu;
@@ -863,10 +1008,7 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
       _lastPdfMatchIndex2 = -1;
       _lastPdfMatchPage2 = sivu;
     }
-    final rawText = await _haePdfSivunTeksti(sivu, viewIndex: viewIndex);
-    final text = BookTtsService.valmisteleTekstiPuheeksi(rawText);
-    if (text.isEmpty || !mounted) return;
-    final offset = BookTtsService.etsiValitunTekstinOffset(text, valittuTeksti);
+
     await tts.aloitaTaiJatkaPuhetta(
       teksti: text,
       bookPath: widget.tiedostoPolku,
@@ -883,9 +1025,9 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     manager.lisaaLahtokohta(pageNumber: sivu, reason: syy);
   }
 
-  Future<void> _lisaaKirjanmerkki({String? valittuTeksti, int? viewIndex}) async {
+  Future<void> _lisaaKirjanmerkki({String? valittuTeksti, int? viewIndex, int? pakotaSivu}) async {
     final int kohde = viewIndex ?? _kohdeNakyma;
-    final sivu = kohde == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    final sivu = pakotaSivu ?? (kohde == 1 ? _nykyinenSivu : _nykyinenSivu2);
     final draft = await BookmarkService.kysyKirjanmerkinTiedot(
       context,
       valittuTeksti: valittuTeksti,
@@ -2058,7 +2200,19 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
               },
               onReadFromHere: () {
                 if (_viimeisinValittuTeksti.isNotEmpty) {
-                  _aloitaPuheValitustaTekstista(_viimeisinValittuTeksti, viewIndex: _valinnanNakyma);
+                  final selText = _viimeisinValittuTeksti;
+                  final selView = _valinnanNakyma;
+                  final selPage = _viimeisinValittuPdfSivu;
+                  final selChar = _viimeisinValittuPdfCharStart;
+                  final selLen = _viimeisinValittuPdfRawLen;
+                  _nollaaValinta();
+                  _aloitaPuheValitustaTekstista(
+                    selText,
+                    viewIndex: selView,
+                    pakotaSivu: selPage,
+                    rawCharStart: selChar,
+                    rawFullTextLength: selLen,
+                  );
                 }
               },
               onBookmark: () {
@@ -2066,6 +2220,7 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                   _lisaaKirjanmerkki(
                     valittuTeksti: _viimeisinValittuTeksti,
                     viewIndex: _valinnanNakyma,
+                    pakotaSivu: _viimeisinValittuPdfSivu,
                   );
                 }
               },
@@ -2087,12 +2242,24 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                     onLisaaKirjanmerkki: () => _lisaaKirjanmerkki(
                       valittuTeksti: _viimeisinValittuTeksti,
                       viewIndex: _valinnanNakyma,
+                      pakotaSivu: _viimeisinValittuPdfSivu,
                     ),
                     onAsetaMetaotsikoksi: () => _asetaMetaotsikoksi(_viimeisinValittuTeksti),
-                    onLueTasta: () => _aloitaPuheValitustaTekstista(
-                      _viimeisinValittuTeksti,
-                      viewIndex: _valinnanNakyma,
-                    ),
+                    onLueTasta: () {
+                      final selText = _viimeisinValittuTeksti;
+                      final selView = _valinnanNakyma;
+                      final selPage = _viimeisinValittuPdfSivu;
+                      final selChar = _viimeisinValittuPdfCharStart;
+                      final selLen = _viimeisinValittuPdfRawLen;
+                      _nollaaValinta();
+                      _aloitaPuheValitustaTekstista(
+                        selText,
+                        viewIndex: selView,
+                        pakotaSivu: selPage,
+                        rawCharStart: selChar,
+                        rawFullTextLength: selLen,
+                      );
+                    },
                   );
                 }
               },
@@ -2293,6 +2460,15 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                                 if (text != null && text.trim().isNotEmpty) {
                                   _naytaValintaIlmoitus(text, viewIndex: viewIndex);
                                 }
+                                selection.getSelectedTextRanges().then((ranges) {
+                                  if (!mounted) return;
+                                  if (ranges.isNotEmpty) {
+                                    _viimeisinValittuPdfSivu = ranges.first.pageNumber;
+                                    _viimeisinValittuPdfCharStart = ranges.first.start;
+                                    _viimeisinValittuPdfRawLen =
+                                        ranges.first.pageText.fullText.length;
+                                  }
+                                }).catchError((_) {});
                               },
                             ),
                             customizeContextMenuItems: (params, items) {
@@ -2374,10 +2550,36 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                                 ContextMenuButtonItem(
                                   label: 'Lue tästä (TTS)',
                                   onPressed: () async {
-                                    params.dismissContextMenu();
+                                    // Luetaan valinnan tarkka sivunumero ja merkkioffset ENNEN
+                                    // context-menun sulkemista, jotta uuden sivun yläosassa
+                                    // maalattu teksti alkaa aina juuri maalatulta sivulta.
+                                    final ranges = await params.textSelectionDelegate.getSelectedTextRanges();
                                     final text = await params.textSelectionDelegate.getSelectedText();
+                                    params.dismissContextMenu();
+                                    try {
+                                      await params.textSelectionDelegate.clearTextSelection();
+                                    } catch (_) {}
                                     if (!mounted) return;
-                                    _aloitaPuheValitustaTekstista(text, viewIndex: viewIndex);
+                                    final int? selectedPage = ranges.isNotEmpty
+                                        ? ranges.first.pageNumber
+                                        : (params.a?.page.pageNumber ??
+                                            params.b?.page.pageNumber ??
+                                            _viimeisinValittuPdfSivu);
+                                    final int? selectedCharStart = ranges.isNotEmpty
+                                        ? ranges.first.start
+                                        : (params.a?.index ?? _viimeisinValittuPdfCharStart);
+                                    final int? selectedRawLen = ranges.isNotEmpty
+                                        ? ranges.first.pageText.fullText.length
+                                        : (params.a?.page.fullText.length ??
+                                            _viimeisinValittuPdfRawLen);
+                                    _nollaaValinta();
+                                    await _aloitaPuheValitustaTekstista(
+                                      text,
+                                      viewIndex: viewIndex,
+                                      pakotaSivu: selectedPage,
+                                      rawCharStart: selectedCharStart,
+                                      rawFullTextLength: selectedRawLen,
+                                    );
                                   },
                                 ),
                               );
@@ -2387,11 +2589,19 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                                 ContextMenuButtonItem(
                                   label: 'Kirjanmerkki',
                                   onPressed: () async {
-                                    params.dismissContextMenu();
+                                    final ranges = await params.textSelectionDelegate.getSelectedTextRanges();
                                     final text = await params.textSelectionDelegate.getSelectedText();
+                                    params.dismissContextMenu();
                                     if (!mounted) return;
+                                    final int? selectedPage = ranges.isNotEmpty
+                                        ? ranges.first.pageNumber
+                                        : (params.a?.page.pageNumber ?? params.b?.page.pageNumber);
                                     _naytaValintaIlmoitus(text, viewIndex: viewIndex);
-                                    _lisaaKirjanmerkki(valittuTeksti: text, viewIndex: viewIndex);
+                                    _lisaaKirjanmerkki(
+                                      valittuTeksti: text,
+                                      viewIndex: viewIndex,
+                                      pakotaSivu: selectedPage,
+                                    );
                                   },
                                 ),
                               );

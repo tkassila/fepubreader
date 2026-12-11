@@ -11,6 +11,10 @@ enum BookMetaField {
   series('series', 'Sarja (Series)'),
   seriesNumber('seriesNumber', 'Sarjanumero'),
   tags('tags', 'Tagit / Aiheet (Tags)'),
+  description('description', 'Kuvaus (Description)'),
+  languages('languages', 'Kieli (Language)'),
+  isbn('isbn', 'ISBN'),
+  rating('rating', 'Arvosana (Rating)'),
   publishYear('publishYear', 'Julkaisuvuosi'),
   publishDateText('publishDateText', 'Julkaisuaika'),
   format('format', 'Tiedostomuoto (PDF / EPUB)'),
@@ -134,6 +138,18 @@ class BookSearchService {
         return [k.seriesNumber];
       case BookMetaField.tags:
         return k.tags;
+      case BookMetaField.description:
+        return [if (k.description.isNotEmpty) k.description];
+      case BookMetaField.languages:
+        return k.languages;
+      case BookMetaField.isbn:
+        return [if (k.isbn.isNotEmpty) k.isbn];
+      case BookMetaField.rating:
+        return [
+          if (k.rating != null) k.rating!.toString(),
+          if (k.rating != null && k.rating! == k.rating!.roundToDouble())
+            k.rating!.toInt().toString(),
+        ];
       case BookMetaField.publishYear:
         return [if (k.publishYear > 0) k.publishYear.toString()];
       case BookMetaField.publishDateText:
@@ -153,6 +169,10 @@ class BookSearchService {
           k.publisher,
           k.series,
           k.seriesNumber,
+          if (k.description.isNotEmpty) k.description,
+          ...k.languages,
+          if (k.isbn.isNotEmpty) k.isbn,
+          if (k.rating != null) k.rating!.toString(),
           if (k.publishYear > 0) k.publishYear.toString(),
           if (k.publishDateText.isNotEmpty && k.publishDateText != 'Tuntematon')
             k.publishDateText,

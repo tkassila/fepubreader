@@ -459,6 +459,20 @@ class _BookSearchPageState extends State<BookSearchPage> {
             'Tagit / Aiheet',
             kirja.tags.isNotEmpty ? kirja.tags.join(', ') : '—',
           ),
+          if (kirja.description.isNotEmpty)
+            _rakennaMetatietoRivi('Kuvaus', kirja.description),
+          if (kirja.languages.isNotEmpty)
+            _rakennaMetatietoRivi('Kieli', kirja.languages.join(', ')),
+          if (kirja.isbn.isNotEmpty)
+            _rakennaMetatietoRivi('ISBN', kirja.isbn),
+          if (kirja.rating != null)
+            _rakennaMetatietoRivi('Arvosana', '${kirja.rating} / 5'),
+          _rakennaMetatietoRivi(
+            'Metatietolähde',
+            kirja.metadataSource == 'calibre'
+                ? 'calibre_metadata.json'
+                : (kirja.metadataSource == 'custom' ? 'Oma muokkaus' : 'Kirjatiedosto'),
+          ),
           _rakennaMetatietoRivi('Tiedostomuoto', kirja.isPdf ? 'PDF' : 'EPUB'),
           _rakennaMetatietoRivi(
             'Lukukohta',

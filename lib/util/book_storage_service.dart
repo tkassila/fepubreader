@@ -301,7 +301,12 @@ class BookStorageService {
     }
 
     final polku = p.join(suoraPolkuOverride ?? _directDirectoryPath, tiedostonimi);
-    return await File(polku).exists() ? polku : null;
+    if (await File(polku).exists()) return polku;
+    if (Platform.isAndroid) {
+      final alt = p.join('/sdcard/Books', tiedostonimi);
+      if (await File(alt).exists()) return alt;
+    }
+    return null;
   }
 
   /// Tarkistaa onko annettu kirjan osoite (polku tai SAF URI) yhä olemassa.
@@ -519,26 +524,37 @@ class BookStorageService {
     return false;
   }
 
-  /// Poistaa kaikki kirjatiedostot aktiivisesta kirjakansiosta (SAF tai suoraluku).
+  /// Poistaa kaikki kirjatiedostot (sekä calibre_metadata.json:n) aktiivisesta kirjakansiosta (SAF tai suoraluku).
   Future<int> tyhjennaKirjakansio({
     String? suoraPolkuOverride,
     List<String> paatteet = defaultBookExtensions,
   }) async {
     if (isSafMode && _safTreeUri != null) {
+      int poistettu = 0;
       try {
         final count = await _channel.invokeMethod<int>('clearDirectory', {
           'treeUri': _safTreeUri,
           'extensions': paatteet,
         });
-        return count ?? 0;
-      } catch (_) {
-        return 0;
-      }
+        poistettu = count ?? 0;
+      } catch (_) {}
+      // Poistetaan myös mahdollinen calibre_metadata.json, jotta SAF vastaa suoralukua
+      try {
+        final calibreLoc = await etsiKirjaNimella('calibre_metadata.json');
+        if (calibreLoc != null && await poistaTiedosto(calibreLoc)) {
+          poistettu++;
+        }
+      } catch (_) {}
+      return poistettu;
     }
 
     int poistettu = 0;
     try {
-      final dir = Directory(suoraPolkuOverride ?? _directDirectoryPath);
+      Directory dir = Directory(suoraPolkuOverride ?? _directDirectoryPath);
+      if (!await dir.exists() && Platform.isAndroid) {
+        final alt = Directory('/sdcard/Books');
+        if (await alt.exists()) dir = alt;
+      }
       if (await dir.exists()) {
         final entities = dir.listSync(recursive: true);
         for (final entity in entities) {

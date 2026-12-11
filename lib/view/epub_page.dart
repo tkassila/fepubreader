@@ -60,6 +60,7 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
     }
   }
   String _valittuEpubTeksti = '';
+  String _viimeisinEiTyhjaEpubValinta = '';
   String? _paivitettyOtsikko;
   double _viimeisinScrollRatio = 0.0;
   bool _aloitusSijaintiPalautettu = false;
@@ -1100,16 +1101,26 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
     );
   }
 
-  /// Aloittaa TTS-luvun suoraan valitusta tekstikohdasta nykyisessä luvussa ("Lue tästä").
-  void _aloitaPuheValitustaTekstista(String valittuTeksti, {int viewIndex = 1}) {
+  /// Aloittaa TTS-luvun suoraan valitusta tekstikohdasta annetussa tai nykyisessä luvussa ("Lue tästä").
+  void _aloitaPuheValitustaTekstista(
+    String valittuTeksti, {
+    int viewIndex = 1,
+    int? pakotaSivu,
+  }) {
     _asetaAktiivinenNakyma(viewIndex);
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
-    final int sivu = viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    final int sivu = pakotaSivu ?? _ratkaiseNakyvaEpubSivu(viewIndex);
     if (_kappaleet.isEmpty || sivu < 1 || sivu > _kappaleet.length) return;
     if (viewIndex == 1) {
+      if (_nykyinenSivu != sivu && mounted) {
+        setState(() => _nykyinenSivu = sivu);
+      }
       _lastEpubMatchPlainOffset1 = -1;
       _lastEpubMatchPage1 = sivu;
     } else {
+      if (_nykyinenSivu2 != sivu && mounted) {
+        setState(() => _nykyinenSivu2 = sivu);
+      }
       _lastEpubMatchPlainOffset2 = -1;
       _lastEpubMatchPage2 = sivu;
     }
@@ -1118,7 +1129,12 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
     if (text.isEmpty) return;
     double vihje = 0.0;
     if (viewIndex == 1) {
-      vihje = _viimeisinScrollRatio;
+      final sc = _scrollControllersView1[sivu - 1];
+      if (sc != null && sc.hasClients && sc.position.maxScrollExtent > 0) {
+        vihje = (sc.offset / sc.position.maxScrollExtent).clamp(0.0, 1.0);
+      } else {
+        vihje = _viimeisinScrollRatio;
+      }
     } else {
       final sc = _scrollControllersView2[sivu - 1];
       if (sc != null && sc.hasClients && sc.position.maxScrollExtent > 0) {
@@ -1136,6 +1152,15 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
       pageNumber: sivu,
       aloitusOffset: offset,
     );
+  }
+
+  /// Palauttaa näkymän (1 tai 2) reaaliaikaisen 1-pohjaisen sivunumeron PageControllerilta.
+  int _ratkaiseNakyvaEpubSivu(int viewIndex) {
+    final pc = viewIndex == 1 ? _sivuOhjain : _sivuOhjain2;
+    if (pc.hasClients && pc.page != null && _kappaleet.isNotEmpty) {
+      return (pc.page!.round() + 1).clamp(1, _kappaleet.length);
+    }
+    return viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
   }
 
   /// Laskee kumulatiivisen lukuedistymisen kirjan alusta kappale kerrallaan nykyiseen lukukohtaan saakka.
@@ -1431,17 +1456,23 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
     }
   }
 
-  // 2a) Puhe alkaa valitun näkymän (1 tai 2) selattavan sivun yläosasta
+  // 2a) Puhe alkaa valitun näkymän (1 tai 2) näkyvän sivun yläosasta (tai vierityskohdasta)
   void _aloitaPuheNykyiseltaSivulta({int startOffset = 0, int viewIndex = 1, int? pakotaSivu}) {
     _asetaAktiivinenNakyma(viewIndex);
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
-    final int sivu = pakotaSivu ?? (viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2);
+    final int sivu = pakotaSivu ?? _ratkaiseNakyvaEpubSivu(viewIndex);
     final ctrlMap = viewIndex == 1 ? _scrollControllersView1 : _scrollControllersView2;
 
     if (viewIndex == 1) {
+      if (_nykyinenSivu != sivu && mounted) {
+        setState(() => _nykyinenSivu = sivu);
+      }
       _lastEpubMatchPlainOffset1 = -1;
       _lastEpubMatchPage1 = sivu;
     } else {
+      if (_nykyinenSivu2 != sivu && mounted) {
+        setState(() => _nykyinenSivu2 = sivu);
+      }
       _lastEpubMatchPlainOffset2 = -1;
       _lastEpubMatchPage2 = sivu;
     }
@@ -1458,18 +1489,30 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
       return;
     }
 
-    if (startOffset == 0) {
-      final sc = ctrlMap[sivu - 1];
-      if (sc != null && sc.hasClients) {
-        sc.jumpTo(0);
-      }
+    int effectiveOffset = startOffset;
+    final sc = ctrlMap[sivu - 1];
+    if (pakotaSivu == null &&
+        startOffset == 0 &&
+        sc != null &&
+        sc.hasClients &&
+        sc.offset > 40 &&
+        sc.position.maxScrollExtent > 80) {
+      // Käyttäjä on vierittänyt pitkää lukua alaspäin: aloitetaan näkyvän yläosan kohdalta
+      final double totalH = sc.position.maxScrollExtent + sc.position.viewportDimension;
+      final double visibleTopRatio = totalH > 0 ? (sc.offset / totalH).clamp(0.0, 0.95) : 0.0;
+      effectiveOffset = BookTtsService.etsiPysaytyssananAlku(
+        text,
+        (text.length * visibleTopRatio).round(),
+      );
+    } else if (startOffset == 0 && sc != null && sc.hasClients) {
+      sc.jumpTo(0);
     }
 
     tts.aloitaTaiJatkaPuhetta(
       teksti: text,
       bookPath: widget.tiedostoPolku,
       pageNumber: sivu,
-      aloitusOffset: startOffset,
+      aloitusOffset: effectiveOffset,
     );
   }
 
@@ -1477,11 +1520,11 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
   void _jatkaPuhetta([int viewIndex = 1]) {
     _asetaAktiivinenNakyma(viewIndex);
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
-    final int sivu = viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    final int sivu = _ratkaiseNakyvaEpubSivu(viewIndex);
 
     if (_kappaleet.isEmpty || sivu < 1 || sivu > _kappaleet.length) return;
     if (tts.currentFullText.trim().isEmpty || tts.currentPageNumber != sivu) {
-      _aloitaPuheNykyiseltaSivulta(viewIndex: viewIndex);
+      _aloitaPuheNykyiseltaSivulta(viewIndex: viewIndex, pakotaSivu: sivu);
       return;
     }
     _vieritaTtsSanaKeskelle(viewIndex, fallbackRatio: tts.currentProgressRatio, pakota: true);
@@ -2045,6 +2088,7 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                       final text = content?.plainText ?? '';
                       _valittuEpubTeksti = text;
                       if (text.trim().isNotEmpty) {
+                        _viimeisinEiTyhjaEpubValinta = text;
                         _naytaValintaIlmoitus(text, viewIndex: viewIndex);
                       }
                     },
@@ -2102,8 +2146,17 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                         ContextMenuButtonItem(
                           label: 'Lue tästä (TTS)',
                           onPressed: () {
+                            // Otetaan valittu teksti talteen ENNEN hideToolbar()-kutsua,
+                            // ettei valikon sulkeminen tyhjennä valintaa kesken.
+                            final String valittu = _valittuEpubTeksti.trim().isNotEmpty
+                                ? _valittuEpubTeksti
+                                : _viimeisinEiTyhjaEpubValinta;
                             selectableRegionState.hideToolbar();
-                            _aloitaPuheValitustaTekstista(_valittuEpubTeksti, viewIndex: viewIndex);
+                            _aloitaPuheValitustaTekstista(
+                              valittu,
+                              viewIndex: viewIndex,
+                              pakotaSivu: index + 1,
+                            );
                           },
                         ),
                       );

@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/indexed_book_scanner.dart';
 import '../util/backup_service.dart';
 import '../util/book_import_service.dart';
+import '../util/book_search_service.dart';
 import '../util/book_storage_service.dart';
 import '../util/book_tts_service.dart';
 import '../util/permission_helper.dart';
@@ -55,11 +56,12 @@ class ListBookPage extends StatefulWidget {
   State<ListBookPage> createState() => _ListBookPageState();
 }
 
-class _ListBookPageState extends State<ListBookPage> {
+class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver {
   List<IndexedBook> _kirjat = [];
   List<SkippedBook> _skippedBooks = [];
   bool _ladataanAluksi = true;
   bool _skannaaTaustalla = false;
+  bool _tarkistaaResumessa = false;
   StreamSubscription<BookScanEvent>? _scanSubscription;
   BookScanEvent? _activeScanEvent;
 
@@ -74,10 +76,46 @@ class _ListBookPageState extends State<ListBookPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     BookImportService.instance.progressNotifier.addListener(_onImportProgressChanged);
     _scanSubscription = IndexedBookScanner.scanEvents.listen(_onBookScanEvent);
     _lataaOmatKokoelmat();
     _kaynnistaAutomaattinenLataus();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _tarkistaMuutoksetPaluussa();
+    }
+  }
+
+  /// Kun käyttäjä palaa sovellukseen toisesta sovelluksesta (esim. tiedostonhallinta
+  /// tai ReceiveCalibreBooks tyhjensi/muutti /Books-kansiota), tarkistetaan muutokset
+  /// ja synkronoidaan kirjahylly automaattisesti.
+  Future<void> _tarkistaMuutoksetPaluussa() async {
+    if (!mounted ||
+        _skannaaTaustalla ||
+        _tarkistaaResumessa ||
+        BookImportService.instance.isImporting) {
+      return;
+    }
+    // Jos päällä on kirjan lukunäkymä tms., ei synkronoida taustalla kesken lukemisen
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+
+    _tarkistaaResumessa = true;
+    try {
+      final bool muuttui = await IndexedBookScanner.tarkistaMuutoksetTaustalla(
+        widget.directoryPath,
+        _kirjat,
+      );
+      if (muuttui && mounted && !_skannaaTaustalla && !BookImportService.instance.isImporting) {
+        await _kaynnistaAutomaattinenLataus();
+      }
+    } catch (_) {
+    } finally {
+      _tarkistaaResumessa = false;
+    }
   }
 
   Future<void> _lataaOmatKokoelmat() async {
@@ -270,6 +308,7 @@ class _ListBookPageState extends State<ListBookPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _scanSubscription?.cancel();
     BookImportService.instance.progressNotifier.removeListener(_onImportProgressChanged);
     super.dispose();
@@ -1315,14 +1354,24 @@ class _ListBookPageState extends State<ListBookPage> {
       _skannaaTaustalla = true;
     });
 
-    final poistetut = await IndexedBookScanner.tyhjennaKirjakansio(widget.directoryPath);
+    int poistetut = 0;
+    try {
+      poistetut = await IndexedBookScanner.tyhjennaKirjakansio(widget.directoryPath);
+      BookSearchService.nollaaIstunto();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _kirjat = [];
+          _skippedBooks = [];
+          _selectedCollection = null;
+          _statusFilter = BookshelfStatusFilter.all;
+          _activeScanEvent = null;
+          _skannaaTaustalla = false;
+        });
+      }
+    }
 
     if (mounted) {
-      setState(() {
-        _kirjat = [];
-        _skannaaTaustalla = false;
-      });
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('/Books-kansio tyhjennetty ($poistetut tiedostoa poistettu).'),

@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "ReceiveCalibreBooks",
+  "updatedAt": "2026-12-10T05:15:00Z",
+  "bookCount": 3,
+  "booksByFileName": {
+    "Craig Walls - Spring in Action, Third Edition.pdf": {
+      "fileName": "Craig Walls - Spring in Action, Third Edition.pdf",
+      "format": "pdf",
+      "fileSize": 8421376,
+      "fileSha256": "b3f1189d269d3991bdba60eb44e0e8f3a6496fdd43bd90e987bbb233764c1538",
+      "metadataSha256": "4c9a0e6f1d2b8a3c5e7f90123456789abcdef0123456789abcdef0123456789a",
+      "bookUid": "902ed178-786b-40d1-b627-04e080ccc9af",
+      "calibreId": 32,
+      "calibreUuid": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+      "libraryName": "Calibre Library",
+      "title": "Spring in Action, Third Edition",
+      "authors": [
+        "Craig Walls"
+      ],
+      "series": null,
+      "seriesIndex": null,
+      "tags": [
+        "Java",
+        "Spring",
+        "Software Engineering"
+      ],
+      "description": "<p>Comprehensive guide to the Spring Framework covering dependency injection, AOP, Spring MVC, and security.</p>",
+      "publisher": "Manning Publications",
+      "languages": [
+        "eng"
+      ],
+      "pubDate": "2011-06-15T00:00:00Z",
+      "identifiers": {
+        "isbn": "9781935182351"
+      },
+      "rating": 4.5,
+      "hasCover": true,
+      "modifiedAt": "2026-12-01T18:20:00Z",
+      "syncedAt": "2026-12-10T05:15:00Z"
+    },
+    "Väinö Linna - Täällä Pohjantähden alla.epub": {
+      "fileName": "Väinö Linna - Täällä Pohjantähden alla.epub",
+      "format": "epub",
+      "fileSize": 1843200,
+      "fileSha256": "3f7ccc6e24cc2433dd3df5a57b5481dbc71d9cf4c0ea92eeea96e994dcecb420",
+      "metadataSha256": "7e1b2c3d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c",
+      "bookUid": "5c9d8ac3-1a88-4211-8c68-8195c02d7642",
+      "calibreId": 102,
+      "calibreUuid": "a1b2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b6c",
+      "libraryName": "Calibre Library",
+      "title": "Täällä Pohjantähden alla",
+      "authors": [
+        "Väinö Linna"
+      ],
+      "series": "Täällä Pohjantähden alla",
+      "seriesIndex": 1.0,
+      "tags": [
+        "Klassikko",
+        "Historiallinen romaani"
+      ],
+      "description": "Romaanitrilogian ensimmäinen osa kuvaa Koskelan torppariperheen vaiheita.",
+      "publisher": "WSOY",
+      "languages": [
+        "fin"
+      ],
+      "pubDate": "1959-01-01T00:00:00Z",
+      "identifiers": {
+        "isbn": "9789510345678"
+      },
+      "rating": 5.0,
+      "hasCover": true,
+      "modifiedAt": "2026-12-02T10:15:00Z",
+      "syncedAt": "2026-12-10T05:15:00Z"
+    },
+    "Tuntematon - Vanha muistiinpano.mobi": {
+      "fileName": "Tuntematon - Vanha muistiinpano.mobi",
+      "format": "mobi",
+      "fileSize": 245760,
+      "fileSha256": "fbaa434ce0435a4fc9fa56f06434f3163ba8abcbea20b39eee796f3f6777b759",
+      "metadataSha256": "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
+      "bookUid": "507eaccc-d22f-4717-a21f-f19a35350fcd",
+      "calibreId": 1430,
+      "calibreUuid": null,
+      "libraryName": "Calibre Library",
+      "title": "Vanha muistiinpano",
+      "authors": [
+        "Tuntematon"
+      ],
+      "series": null,
+      "seriesIndex": null,
+      "tags": [],
+      "description": null,
+      "publisher": null,
+      "languages": [],
+      "pubDate": null,
+      "identifiers": {},
+      "rating": null,
+      "hasCover": false,
+      "modifiedAt": "2026-12-03T08:00:00Z",
+      "syncedAt": "2026-12-10T05:15:00Z"
+    }
+  }
+}

@@ -120,6 +120,7 @@ class BookImportService {
 
       // Haetaan nykyiset kirjat duplikaattitarkistusta varten
       List<IndexedBook> vertailuKirjat = nykyisetKirjat ?? await IndexedBookScanner.lueIndeksi();
+      final Set<String> tuodutTiedostonimet = {};
 
       // ── VAIHE 1: Tiedostojen tarkistus ja kopiointi ──
       for (int i = 0; i < totalFiles; i++) {
@@ -133,6 +134,7 @@ class BookImportService {
         final fileName = p.basename(lahdePolku);
         final nimiIlmanPaatetta = TextEncodingHelper.korjaaMerkistovirheet(p.basenameWithoutExtension(fileName));
         final String kohdeTiedostonimi = onMobi ? '$nimiIlmanPaatetta.epub' : fileName;
+        final String kohdeNimiLower = kohdeTiedostonimi.toLowerCase();
         final kohdePolku = p.join(kohdeHakemisto, kohdeTiedostonimi);
 
         progressNotifier.value = BookImportProgress(
@@ -148,11 +150,12 @@ class BookImportService {
           importedCount: lisatytMaara,
         );
 
-        // Duplikaattitarkistus kirjastosta
-        final bool onJoListalla = vertailuKirjat.any((k) =>
-            k.path == kohdePolku ||
-            BookStorageService.puraTiedostonimi(k.path).toLowerCase() == kohdeTiedostonimi.toLowerCase() ||
-            k.title.toLowerCase() == nimiIlmanPaatetta.toLowerCase());
+        // Duplikaattitarkistus kirjastosta ja käynnissä olevasta tuontierästä
+        final bool onJoListalla = tuodutTiedostonimet.contains(kohdeNimiLower) ||
+            vertailuKirjat.any((k) =>
+                k.path == kohdePolku ||
+                BookStorageService.puraTiedostonimi(k.path).toLowerCase() == kohdeNimiLower ||
+                k.title.toLowerCase() == nimiIlmanPaatetta.toLowerCase());
 
         if (onJoListalla) {
           skipped.add(SkippedBook(nimiIlmanPaatetta, 'Kirja on jo kirjastossa'));
@@ -171,6 +174,7 @@ class BookImportService {
 
         // Fyysinen käsittely: MOBI muunnetaan ensin EPUBiksi, muut kopioidaan atomisesti (.part -> lopullinen)
         try {
+          String? kirjoitettu;
           if (onMobi) {
             if (BookStorageService.instance.isSafMode) {
               final tempDir = await getTemporaryDirectory();
@@ -183,7 +187,7 @@ class BookImportService {
                   File(lahdePolku),
                   kohdeEpubPolku: tempEpub,
                 );
-                await BookStorageService.instance.kirjoitaTiedostoPolusta(
+                kirjoitettu = await BookStorageService.instance.kirjoitaTiedostoPolusta(
                   tempEpub,
                   kohdeTiedostonimi,
                 );
@@ -200,15 +204,21 @@ class BookImportService {
                 File(lahdePolku),
                 kohdeEpubPolku: kohdePolku,
               );
+              kirjoitettu = await File(kohdePolku).exists() ? kohdePolku : null;
             }
           } else {
-            await BookStorageService.instance.kirjoitaTiedostoPolusta(
+            kirjoitettu = await BookStorageService.instance.kirjoitaTiedostoPolusta(
               lahdePolku,
               kohdeTiedostonimi,
               suoraPolkuOverride: kohdeHakemisto,
             );
           }
-          lisatytMaara++;
+          if (kirjoitettu != null) {
+            tuodutTiedostonimet.add(kohdeNimiLower);
+            lisatytMaara++;
+          } else {
+            skipped.add(SkippedBook(nimiIlmanPaatetta, 'Tiedosto on jo olemassa'));
+          }
         } catch (e) {
           skipped.add(SkippedBook(nimiIlmanPaatetta, onMobi ? 'MOBI-muunnos epäonnistui: $e' : 'Kopiointivirhe: $e'));
         }

@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:fepubreader/util/book_navigation_helper.dart';
 import 'package:fepubreader/util/book_tts_service.dart';
 
 void main() {
@@ -569,6 +570,167 @@ void main() {
         preferredVoiceName: 'en-us-x-voice2-local',
       );
       expect(suosikki?['name'], equals('en-us-x-voice2-local'));
+    });
+
+    test('stop() nollaa tilan heti, tallentaa lastStoppedPageNumber ja hylkää myöhäiset progress-tapahtumat', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      BookTtsService.nollaaAaniValimuisti();
+
+      const channel = MethodChannel('flutter_tts');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'getVoices':
+            return [
+              {'name': 'en-us-local', 'locale': 'en-US', 'network_required': '0'},
+            ];
+          case 'isLanguageAvailable':
+          case 'isLanguageInstalled':
+            return 1;
+          case 'setLanguage':
+          case 'setVoice':
+          case 'setSpeechRate':
+          case 'setPitch':
+          case 'setVolume':
+          case 'awaitSpeakCompletion':
+          case 'stop':
+          case 'speak':
+            return 1;
+          default:
+            return null;
+        }
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+
+      final spoken = <String>[];
+      final tts = BookTtsService(
+        onWordSpoken: (w, _, _) => spoken.add(w),
+      );
+      addTearDown(tts.dispose);
+
+      await tts.aloitaTaiJatkaPuhetta(
+        teksti: 'Copyright notice all rights reserved.',
+        bookPath: '/Books/test_stop.pdf',
+        pageNumber: 4,
+      );
+      expect(tts.isPlaying, isTrue);
+      expect(tts.currentPageNumber, equals(4));
+
+      await tts.stop();
+      expect(tts.state, equals(BookTtsState.idle));
+      expect(tts.currentFullText, isEmpty);
+      expect(tts.currentPageNumber, equals(0));
+      expect(tts.lastStoppedPageNumber, equals(4));
+
+      final countAfterStop = spoken.length;
+      final ByteData encoded = const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('speak.onProgress', {
+          'text': 'Copyright notice all rights reserved.',
+          'start': '10',
+          'end': '16',
+          'word': 'notice',
+        }),
+      );
+      await messenger.handlePlatformMessage('flutter_tts', encoded, (_) {});
+
+      // Myöhäinen progress-tapahtuma ei saa kirjoittaa vanhaa sanaa tai tilaa takaisin
+      expect(tts.state, equals(BookTtsState.idle));
+      expect(tts.currentWord, isEmpty);
+      expect(spoken.length, equals(countAfterStop));
+    });
+
+    test('ratkaiseNakyvaPdfSivu valitsee seuraavan sivun (Introduction), kun käyttäjä pysäytti edellisellä (Copyright) ja vieritti seuraavan yläosan näkyviin', () {
+      // 5 sivua, kukin korkeus 1000 px, väli 20 px:
+      // Sivu 4 (Copyright): top=3060, bottom=4060
+      // Sivu 5 (Introduction): top=4080, bottom=5080
+      final pageBounds = [
+        (top: 0.0, bottom: 1000.0),
+        (top: 1020.0, bottom: 2020.0),
+        (top: 2040.0, bottom: 3040.0),
+        (top: 3060.0, bottom: 4060.0),
+        (top: 4080.0, bottom: 5080.0),
+      ];
+
+      // 1. Käyttäjä pysäytti TTS:n sivulla 4 (Copyright) ja vieritti alaspäin niin,
+      // että Copyrightin alaosaa näkyy ylhäällä (70 %) ja Introduction-sivun yläosa (28 %) alhaalla:
+      final sivuScrollJalkeen = BookNavigationHelper.ratkaiseNakyvaPdfSivu(
+        viewportTop: 3360.0,
+        viewportBottom: 4360.0, // viewport 1000 px: sivu 4 -> 700px, sivu 5 -> 280px (28%)
+        pageBounds: pageBounds,
+        fallbackSivu: 4,
+        edellinenTtsSivu: 4,
+      );
+      expect(sivuScrollJalkeen, equals(5));
+
+      // 2. Käyttäjä pysyi sivun 4 alussa (vain 8 % sivua 5 pilkottaa alareunassa): pysyy sivulla 4
+      final sivuPysyiAlussa = BookNavigationHelper.ratkaiseNakyvaPdfSivu(
+        viewportTop: 3060.0,
+        viewportBottom: 4160.0, // sivu 4 -> 1000px, sivu 5 -> 80px (7.2%)
+        pageBounds: pageBounds,
+        fallbackSivu: 4,
+        edellinenTtsSivu: 4,
+      );
+      expect(sivuPysyiAlussa, equals(4));
+
+      // 3. Ilman aiempaa TTS:ää, kun sivun 4 yläosa on vierinyt pois ja sivua 5 näkyy 40 % -> sivu 5
+      final sivuIlmanAiempaa = BookNavigationHelper.ratkaiseNakyvaPdfSivu(
+        viewportTop: 3480.0,
+        viewportBottom: 4480.0, // sivu 4 -> 580px, sivu 5 -> 400px (40%)
+        pageBounds: pageBounds,
+        fallbackSivu: 4,
+      );
+      expect(sivuIlmanAiempaa, equals(5));
+
+      // 4. Käyttäjä vieritti takaisin ylöspäin sivulle 4 -> sivu 4
+      final sivuTakaisin = BookNavigationHelper.ratkaiseNakyvaPdfSivu(
+        viewportTop: 3100.0,
+        viewportBottom: 4100.0, // sivu 4 -> 960px, sivu 5 -> 20px
+        pageBounds: pageBounds,
+        fallbackSivu: 5,
+        edellinenTtsSivu: 5,
+      );
+      expect(sivuTakaisin, equals(4));
+    });
+
+    test('valmistelePdfTekstiPuheeksi ei katkaise PDF-tekstiä HTML-tagien (<script>, <style>, List<T>) kohdalta', () {
+      const pdfPage = '''Introduction
+In Java we write List<String> and <bean id="app"> in Spring.
+<script> or <style> examples in technical PDFs must not swallow the rest of the page!
+Next paragraph continues normally.''';
+
+      final prepared = BookTtsService.valmistelePdfTekstiPuheeksi(pdfPage);
+      expect(prepared, startsWith('Introduction'));
+      expect(prepared, contains('List<String>'));
+      expect(prepared, contains('Next paragraph continues normally.'));
+
+      // "Introduction" offset alkaa 0:sta ja sisältää koko loppusivun siitä eteenpäin
+      final offset = BookTtsService.etsiValitunTekstinOffset(prepared, 'Introduction');
+      expect(offset, equals(0));
+      expect(prepared.substring(offset), contains('Next paragraph continues normally.'));
+    });
+
+    test('laskeSuurennettuTtsKeskitys ei vedä edellistä sivua näkyviin kun sana on uuden sivun ylälaidassa', () {
+      // Sivu 5: top=4080, bottom=5080 (korkeus 1000), viewportHeight=700 -> halfViewH=350
+      // Sana "Introduction" on sivun 5 ylälaidassa: wordCenterY=4120
+      final res = BookNavigationHelper.laskeSuurennettuTtsKeskitys(
+        wordCenterX: 200,
+        wordCenterY: 4120,
+        currentCenterX: 200,
+        currentCenterY: 4430,
+        viewportWidth: 400,
+        pageLeft: 0,
+        pageRight: 400,
+        viewportHeight: 700,
+        pageTop: 4080,
+        pageBottom: 5080,
+      );
+
+      // targetY rajautuu vähintään 4080 + 350 = 4430 -> sivun 4 (Copyright) alaosa ei vedä takaisin ruudulle!
+      expect(res.targetY, equals(4430.0));
+      expect(res.shouldMove, isFalse);
     });
   });
 }

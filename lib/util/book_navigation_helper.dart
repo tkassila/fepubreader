@@ -76,6 +76,9 @@ class BookNavigationHelper {
     required double pageLeft,
     required double pageRight,
     double? lineWidth,
+    double? viewportHeight,
+    double? pageTop,
+    double? pageBottom,
   }) {
     final double pageWidth = (pageRight - pageLeft).abs();
     final double effectiveLineWidth =
@@ -99,10 +102,29 @@ class BookNavigationHelper {
       moveX = (targetX - currentCenterX).abs() > 8.0;
     }
 
-    final bool moveY = (wordCenterY - currentCenterY).abs() > 20.0;
+    // Rajataan pystykeskitys nykyisen sivun sisään, jotta sivun yläreunassa oleva
+    // otsikko (esim. "Introduction") ei vedä edellistä sivua (esim. Copyright)
+    // takaisin näkymän yläpuoliskoon eikä käännä sivunumeroa taaksepäin.
+    double targetY = wordCenterY;
+    if (viewportHeight != null &&
+        viewportHeight > 0 &&
+        pageTop != null &&
+        pageBottom != null &&
+        pageBottom > pageTop) {
+      final double halfViewH = viewportHeight / 2.0;
+      final double minY = pageTop + halfViewH;
+      final double maxY = pageBottom - halfViewH;
+      if (minY <= maxY) {
+        targetY = wordCenterY.clamp(minY, maxY);
+      } else {
+        targetY = (pageTop + pageBottom) / 2.0;
+      }
+    }
+
+    final bool moveY = (targetY - currentCenterY).abs() > 20.0;
     return (
       targetX: targetX,
-      targetY: wordCenterY,
+      targetY: targetY,
       shouldMove: moveX || moveY,
     );
   }
@@ -790,5 +812,98 @@ class BookNavigationHelper {
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;')
         .replaceAll('"', '&quot;');
+  }
+
+  /// Ratkaisee PDF-näkymässä näkyvän sivunumeron (1-pohjainen) viewportin
+  /// pystysuuntaisen näkyvän alueen ja sivujen ylä/alareunojen perusteella.
+  ///
+  /// Korjaa `pdfrx`:n sticky-sivulogiikan tilanteissa, joissa käyttäjä on
+  /// pysäyttänyt tai tauottanut TTS:n sivulla N (esim. Copyright) ja vierittänyt
+  /// alaspäin niin, että seuraavan sivun (N+1, esim. Introduction) yläosa on
+  /// näkyvissä ruudulla.
+  static int ratkaiseNakyvaPdfSivu({
+    required double viewportTop,
+    required double viewportBottom,
+    required List<({double top, double bottom})> pageBounds,
+    required int fallbackSivu,
+    int? edellinenTtsSivu,
+  }) {
+    if (pageBounds.isEmpty) return fallbackSivu;
+    final double vh = viewportBottom - viewportTop;
+    if (vh <= 0) {
+      return fallbackSivu.clamp(1, pageBounds.length);
+    }
+
+    final List<({int pageNum, double top, double bottom, double overlap, double coverage})>
+        nakyvat = [];
+    for (int i = 0; i < pageBounds.length; i++) {
+      final b = pageBounds[i];
+      final double ovTop = b.top > viewportTop ? b.top : viewportTop;
+      final double ovBot = b.bottom < viewportBottom ? b.bottom : viewportBottom;
+      final double overlap = ovBot - ovTop;
+      if (overlap > 0.5) {
+        nakyvat.add((
+          pageNum: i + 1,
+          top: b.top,
+          bottom: b.bottom,
+          overlap: overlap,
+          coverage: (overlap / vh).clamp(0.0, 1.0),
+        ));
+      }
+    }
+
+    if (nakyvat.isEmpty) {
+      return fallbackSivu.clamp(1, pageBounds.length);
+    }
+    if (nakyvat.length == 1) {
+      return nakyvat.first.pageNum;
+    }
+
+    // 1. Jos käyttäjä pysäytti/tauotti TTS:n sivulla `edellinenTtsSivu` ja vieritti
+    // alaspäin niin, että seuraavan sivun yläosa on selvästi näkyvissä ruudulla:
+    if (edellinenTtsSivu != null && edellinenTtsSivu > 0) {
+      final prevVisible = nakyvat.where((p) => p.pageNum == edellinenTtsSivu).toList();
+      final bool prevTopScrolledOff =
+          prevVisible.isEmpty || prevVisible.first.top < viewportTop - 4.0;
+
+      for (final p in nakyvat) {
+        if (p.pageNum > edellinenTtsSivu) {
+          final bool topVisible = p.top >= viewportTop - 2.0 && p.top < viewportBottom;
+          if (topVisible &&
+              ((prevTopScrolledOff && p.coverage >= 0.12) || p.coverage >= 0.30)) {
+            return p.pageNum;
+          }
+        }
+      }
+    }
+
+    // 2. Jos ylemmän näkyvän sivun yläreuna on jo vierinyt pois ruudulta ja alemman
+    // sivun yläreuna on näkyvissä peittäen merkittävän osan ruudusta (>= 35 %),
+    // käyttäjä on siirtynyt lukemaan uutta sivua.
+    final first = nakyvat.first;
+    if (first.top < viewportTop - 4.0) {
+      for (int i = 1; i < nakyvat.length; i++) {
+        final next = nakyvat[i];
+        final bool topVisible = next.top >= viewportTop - 2.0 && next.top < viewportBottom;
+        if (topVisible && next.coverage >= 0.35) {
+          return next.pageNum;
+        }
+      }
+    }
+
+    // 3. Muuten valitaan sivu, joka peittää suurimman osan näkyvästä ruudusta.
+    var best = nakyvat.first;
+    for (int i = 1; i < nakyvat.length; i++) {
+      final cand = nakyvat[i];
+      if (cand.overlap > best.overlap + 1.0) {
+        best = cand;
+      } else if ((cand.overlap - best.overlap).abs() <= 1.0 &&
+          edellinenTtsSivu != null &&
+          best.pageNum == edellinenTtsSivu &&
+          cand.pageNum > edellinenTtsSivu) {
+        best = cand;
+      }
+    }
+    return best.pageNum;
   }
 }

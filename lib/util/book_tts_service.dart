@@ -148,6 +148,7 @@ class BookTtsService {
   double _currentProgressRatio = 0.0;
   String _currentBookPath = '';
   int _currentPageNumber = 1;
+  int _lastStoppedPageNumber = 0;
 
   // Kielen hallinta
   String _selectedLanguageCode = 'auto'; // käyttäjän valinta ('auto' tai kielikoodi)
@@ -163,6 +164,10 @@ class BookTtsService {
   double get currentProgressRatio => _currentProgressRatio;
   String get currentFullText => _currentFullText;
   int get currentPageNumber => _currentPageNumber;
+  int get lastStoppedPageNumber => _lastStoppedPageNumber;
+  void nollaaViimeisinPysaytettySivu() {
+    _lastStoppedPageNumber = 0;
+  }
   String get selectedLanguageCode => _selectedLanguageCode;
   String get activeLanguageCode => _activeLanguageCode;
 
@@ -1019,12 +1024,14 @@ class BookTtsService {
   }
 
   void _onPlatformStart() {
+    if (state != BookTtsState.playing) return;
     _speechConfirmedStarted = true;
     _ignoreCancelUntil = null;
     _peruWatchdog();
   }
 
   void _onPlatformProgress(String text, int start, int end, String word) {
+    if (state != BookTtsState.playing) return;
     _speechConfirmedStarted = true;
     _peruWatchdog();
 
@@ -1057,17 +1064,16 @@ class BookTtsService {
   }
 
   void _onPlatformComplete() {
+    if (state != BookTtsState.playing || !_speechConfirmedStarted) return;
     _peruWatchdog();
-    if (state == BookTtsState.playing) {
-      _fallbackRetriedForChunk = false;
-      // Siirrytään seuraavaan chunkiin, jos niitä on jäljellä
-      if (_currentChunkIndex + 1 < _chunks.length) {
-        _currentChunkIndex++;
-        _puhuNykyinenChunk();
-      } else {
-        // Kaikki teksti luettu
-        _ilmoitaSivuValmis();
-      }
+    _fallbackRetriedForChunk = false;
+    // Siirrytään seuraavaan chunkiin, jos niitä on jäljellä
+    if (_currentChunkIndex + 1 < _chunks.length) {
+      _currentChunkIndex++;
+      _puhuNykyinenChunk();
+    } else {
+      // Kaikki teksti luettu
+      _ilmoitaSivuValmis();
     }
   }
 
@@ -1689,6 +1695,24 @@ class BookTtsService {
     return text;
   }
 
+  /// Esikäsittelee PDF-sivun raakatekstin puhetta varten ILMAN HTML-parseria,
+  /// jotta esim. teknisten kirjojen `<bean>`, `<script>`, `<style>`, `List<T>`
+  /// tai `<email>` -merkinnät eivät koskaan katkaise tai poista sivun lopputekstiä.
+  static String valmistelePdfTekstiPuheeksi(String rawPdfText) {
+    if (rawPdfText.trim().isEmpty) return '';
+    String text = rawPdfText.replaceAll('\u00A0', ' ');
+    text = TextEncodingHelper.korjaaMerkistovirheet(text);
+    text = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    text = text.replaceAll(RegExp(r'[ \t]+'), ' ');
+    text = text.replaceAll(RegExp(r' *\n *'), '\n');
+    text = text.replaceAll(RegExp(r'\n{2,}'), '\n');
+    text = text.trim();
+    if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(text)) {
+      return '';
+    }
+    return text;
+  }
+
   /// Aloittaa tai jatkaa puhetta annetusta tekstistä.
   /// Jos toisen näkymän TTS-instanssi on parhaillaan äänessä, pysäyttää sen tauolle
   /// säilyttäen sen oman puhekohdan ja korostuksen.
@@ -1720,6 +1744,7 @@ class BookTtsService {
 
     _currentBookPath = bookPath;
     _currentPageNumber = pageNumber;
+    _lastStoppedPageNumber = 0;
     _currentFullText = teksti;
     _fallbackRetriedForChunk = false;
 
@@ -2303,23 +2328,36 @@ class BookTtsService {
     _playRequestId++;
     _peruWatchdog();
     peruutaUniajastin();
-    // Pysäytetään yhteinen natiivi TTS-moottori vain, jos tämä instanssi on aktiivinen
-    // (jottei toisen näkymän tauotetun tilan Stop katkaise toisen näkymän käynnissä olevaa puhetta).
-    if (identical(_activeInstance, this) || state == BookTtsState.playing) {
-      await _pysaytaMoottoriTarkoituksella();
+
+    final bool pitaaPysayttaaMoottori =
+        identical(_activeInstance, this) || state == BookTtsState.playing;
+    final String bookPath = _currentBookPath;
+    if (_currentPageNumber > 0) {
+      _lastStoppedPageNumber = _currentPageNumber;
     }
-    if (!_isDisposed) {
-      stateNotifier.value = BookTtsState.idle;
-      currentWordNotifier.value = '';
-      progressNotifier.value = 0.0;
-    }
+
+    // Nollataan tila välittömästi synkronisesti ennen async-kutsuja, jottei
+    // seuraava Start/Lue tästä -kutsu tai viivästynyt progress-tapahtuma näe vanhaa tilaa.
     _chunks = [];
+    _currentFullText = '';
+    _currentPageNumber = 0;
     _currentChunkIndex = 0;
     _currentChunkSubOffset = 0;
     _currentWordStart = 0;
     _currentWordEnd = 0;
     _currentProgressRatio = 0.0;
-    await nollaaTallennettuTila(_currentBookPath, suffix: storageKeySuffix);
+    if (!_isDisposed) {
+      stateNotifier.value = BookTtsState.idle;
+      currentWordNotifier.value = '';
+      progressNotifier.value = 0.0;
+    }
+
+    // Pysäytetään yhteinen natiivi TTS-moottori vain, jos tämä instanssi on aktiivinen
+    // (jottei toisen näkymän tauotetun tilan Stop katkaise toisen näkymän käynnissä olevaa puhetta).
+    if (pitaaPysayttaaMoottori) {
+      await _pysaytaMoottoriTarkoituksella();
+    }
+    await nollaaTallennettuTila(bookPath, suffix: storageKeySuffix);
   }
 
   /// Tallentaa puhetilan levylle poistuttaessa kirjasta tai sovelluksen siirtyessä taustalle.
@@ -2413,6 +2451,7 @@ class BookTtsService {
   }) {
     _currentBookPath = bookPath;
     _currentPageNumber = pageNumber;
+    _lastStoppedPageNumber = 0;
     _currentFullText = teksti;
     _selectedLanguageCode = lang;
     if (teksti.trim().isEmpty) {

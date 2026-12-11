@@ -148,6 +148,7 @@ class BookBackupService {
             book.tags = (b['tags'] as List).map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
           }
           book.hasCustomMetadata = true;
+          book.metadataSource = 'custom';
         }
         book.isFavorite = b['isFavorite'] == true;
         book.isFinished = b['isFinished'] == true;
