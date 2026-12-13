@@ -381,6 +381,14 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                   ),
                   const Spacer(),
                   IconButton(
+                    icon: const Icon(Icons.help_outline, color: Colors.blueAccent),
+                    tooltip: 'Käyttöohje',
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _naytaKayttoohje();
+                    },
+                  ),
+                  IconButton(
                     icon: const Icon(Icons.close),
                     onPressed: () => Navigator.pop(ctx),
                   ),
@@ -779,6 +787,69 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     );
   }
 
+  void _naytaKayttoohje() {
+    showDialog<void>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.help_outline, color: Colors.blueAccent),
+            SizedBox(width: 8),
+            Text('fepubreader – Käyttöohje', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: const SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Kirjahylly ja tuonti', style: TextStyle(fontWeight: FontWeight.bold)),
+              SizedBox(height: 4),
+              Text(
+                '• Napauta kirjaa lukeaksesi, pidä pohjassa tai paina kynää muokataksesi tietoja.\n'
+                '• Tuo kirjoja (+): .pdf, .epub, .mobi ja .prc.\n'
+                '• /Books/calibre_metadata.json toimii ensisijaisena metatietolähteenä; käsin tuodut kirjat lukevat omat sisäiset metatietonsa.',
+                style: TextStyle(fontSize: 12.5, height: 1.35),
+              ),
+              SizedBox(height: 10),
+              Text('Haku', style: TextStyle(fontWeight: FontWeight.bold)),
+              SizedBox(height: 4),
+              Text(
+                '• Suurennuslasista avautuu moniehdollinen metatietohaku.\n'
+                '• Lyhyt painallus tulosrivillä näyttää metatiedot, pitkä painallus avaa kirjan.\n'
+                '• Rivin oikeassa reunassa ovat muokkaus- ja poistoikonit.',
+                style: TextStyle(fontSize: 12.5, height: 1.35),
+              ),
+              SizedBox(height: 10),
+              Text('Lukeminen ja 2 näkymää', style: TextStyle(fontWeight: FontWeight.bold)),
+              SizedBox(height: 4),
+              Text(
+                '• "2 s" jakaa näytön kahteen itsenäiseen näkymään (N1 / N2).\n'
+                '• "±"-ikoni kytkee koko näytön tilan (piilottaa ylävalikon ja TTS-palkin).\n'
+                '• Sisällysluettelossa on 6 sivun pienoiskuvanäkymä ja sivusliderin vieressä 10 lähtökohdan historia.',
+                style: TextStyle(fontSize: 12.5, height: 1.35),
+              ),
+              SizedBox(height: 10),
+              Text('Ääneenluku (TTS) ja tekstivalinnat', style: TextStyle(fontWeight: FontWeight.bold)),
+              SizedBox(height: 4),
+              Text(
+                '• Pidä TTS-ikonia pohjassa tai paina TTS-palkin keltaista ikonia vaihtaaksesi kielen, puhenopeuden tai uniajastimen.\n'
+                '• Maalatusta tekstistä voit valita Lue tästä (TTS), Google Kääntäjä, Sanakirja.org, Tekoälyhaku tai Kirjanmerkki.',
+                style: TextStyle(fontSize: 12.5, height: 1.35),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dlgCtx),
+            child: const Text('Sulje'),
+          ),
+        ],
+      ),
+    );
+  }
+
   // Asetukset ja ylläpito -dialogi
   void _avaaAsetukset() {
     BookTtsService.haePuhenopeus();
@@ -804,6 +875,14 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                   const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.help_outline, color: Colors.blueAccent),
+                    tooltip: 'Käyttöohje',
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _naytaKayttoohje();
+                    },
+                  ),
                   IconButton(
                     icon: const Icon(Icons.close),
                     onPressed: () => Navigator.pop(ctx),
