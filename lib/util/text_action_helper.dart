@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -46,6 +47,34 @@ const List<AiLanguage> kTuetutKielet = [
 ];
 
 class TextActionHelper {
+  static const MethodChannel _textActionsChannel =
+      MethodChannel('com.metait.fepubreader/text_actions');
+
+  /// Avaa Google Kääntäjän niin, että valittu teksti on valmiina käännettävänä.
+  /// Androidilla lähetetään teksti suoraan Google Kääntäjä -sovellukselle
+  /// (`ACTION_PROCESS_TEXT` / `ACTION_SEND`), koska web-linkin `?text=`-parametri
+  /// jää Android App Link -avauksessa tyhjäksi. Muilla alustoilla tai jos sovellusta
+  /// ei ole asennettu, avataan Google Translate -verkkosivu.
+  static Future<void> avaaGoogleKaantaja(String text) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+
+    if (Platform.isAndroid) {
+      try {
+        final bool? opened = await _textActionsChannel.invokeMethod<bool>(
+          'openTranslator',
+          {'text': clean},
+        );
+        if (opened == true) return;
+      } catch (_) {}
+    }
+
+    final uri = Uri.parse(
+      'https://translate.google.com/?sl=auto&tl=fi&text=${Uri.encodeComponent(clean)}&op=translate',
+    );
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
   /// Kopioi valitun tekstin leikepöydälle ja näyttää ilmoituksen
   static Future<void> kopioiLeikepoydalle(BuildContext context, String text) async {
     final clean = text.trim();
@@ -143,10 +172,7 @@ class TextActionHelper {
                 title: const Text('Käännä suomeksi (Google Kääntäjä)'),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  final uri = Uri.parse(
-                    'https://translate.google.com/?sl=auto&tl=fi&text=${Uri.encodeComponent(clean)}&op=translate',
-                  );
-                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  await avaaGoogleKaantaja(clean);
                 },
               ),
               ListTile(

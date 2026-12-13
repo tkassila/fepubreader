@@ -47,6 +47,13 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
   int _aktiivinenNakyma = 1;
   int _valinnanNakyma = 1;
   double _fontSize = 18.0;
+  bool _kokoNaytto = false;
+
+  void _vaihdaKokoNaytto() {
+    setState(() {
+      _kokoNaytto = !_kokoNaytto;
+    });
+  }
 
   int get _kohdeNakyma => _kaksiNayttoa ? _aktiivinenNakyma : 1;
   BookTtsService get _aktiivinenTts => _kohdeNakyma == 2 ? _ttsService2 : _ttsService;
@@ -1545,7 +1552,9 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
         }
       },
       child: Scaffold(
-      appBar: AppBar(
+      appBar: _kokoNaytto
+          ? null
+          : AppBar(
         automaticallyImplyLeading: true,
         leading: const BackButton(color: Colors.black87),
         toolbarHeight: 42,
@@ -1673,6 +1682,13 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
               });
             },
           ),
+          IconButton(
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
+            icon: const Icon(Icons.exposure, color: Colors.black87, size: 20),
+            tooltip: 'Koko näyttö (piilota valikot ja TTS-palkki)',
+            onPressed: _vaihdaKokoNaytto,
+          ),
           const SizedBox(width: 4),
         ],
         // 2. rivi: Teema, Kirjanmerkit, Zoom-ohjaimet ja 2 näkymää -valinta
@@ -1753,11 +1769,14 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
         valueListenable: ReaderSettingsService.notifier,
         builder: (context, appearance, _) => Container(
           color: appearance.themeMode.backgroundColor,
-          child: Stack(
-            children: [
-              Column(
-                children: [
-                  if (_naytaHaku)
+          child: SafeArea(
+            top: _kokoNaytto,
+            bottom: false,
+            child: Stack(
+              children: [
+                Column(
+                  children: [
+                    if (_naytaHaku && !_kokoNaytto)
                     Padding(
                       padding: const EdgeInsets.all(8.0),
                       child: Row(
@@ -1885,9 +1904,10 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                 ),
 
               // 2e) 1-näkymässä alareunan TTS-ohjainpalkki; 2-näkymässä kummallakin näkymällä on oma palkkinsa
-              if (!_kaksiNayttoa)
+              if (!_kokoNaytto && !_kaksiNayttoa)
                 _ttsService.rakennaAlapalkinOhjain(onResume: () => _jatkaPuhetta(1)),
             ],
+          ),
           ),
         ),
       ),
@@ -2259,8 +2279,34 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
             );
             },
           ),
+              // Koko näytön tilassa pieni plus-minus-ikoni leijuu suoraan slide-palkin alapuolella
+              if (_kokoNaytto && viewIndex == 1)
+                Positioned(
+                  top: 6,
+                  right: 10,
+                  child: Material(
+                    color: Colors.black.withValues(alpha: 0.42),
+                    borderRadius: BorderRadius.circular(16),
+                    elevation: 2,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: _vaihdaKokoNaytto,
+                      child: const Tooltip(
+                        message: 'Palauta valikot ja TTS-palkki',
+                        child: Padding(
+                          padding: EdgeInsets.all(6),
+                          child: Icon(
+                            Icons.exposure,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               // Leijuva TTS-ohjainpalkki näkyy 2-näkymässä fokusoidun näkymän alareunassa
-              if (_kaksiNayttoa && isFocused)
+              if (!_kokoNaytto && _kaksiNayttoa && isFocused)
                 viewTts.rakennaAlapalkinOhjain(
                   compact: true,
                   viewLabel: 'N$viewIndex',

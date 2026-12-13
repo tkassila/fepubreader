@@ -20,6 +20,7 @@ public class MainActivity extends FlutterFragmentActivity {
   private static final String PDF_METADATA_CHANNEL = "com.metait.fepubreader/pdf_metadata";
   private static final String TTS_SETTINGS_CHANNEL = "com.metait.fepubreader/tts_settings";
   private static final String TTS_MEDIA_CHANNEL = "com.metait.fepubreader/tts_media";
+  private static final String TEXT_ACTIONS_CHANNEL = "com.metait.fepubreader/text_actions";
 
   private SafStorageHandler safStorageHandler;
   private MethodChannel ttsMediaChannel;
@@ -110,6 +111,32 @@ public class MainActivity extends FlutterFragmentActivity {
             result.notImplemented();
           }
         });
+
+    new MethodChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), TEXT_ACTIONS_CHANNEL)
+        .setMethodCallHandler(
+            (call, result) -> {
+              if ("openTranslator".equals(call.method)) {
+                String text = call.argument("text");
+                if (text == null || text.trim().isEmpty()) {
+                  result.success(false);
+                  return;
+                }
+                final String translatePkg = "com.google.android.apps.translate";
+                Intent processTextIntent = new Intent(Intent.ACTION_PROCESS_TEXT)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_PROCESS_TEXT, text)
+                    .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+                    .setPackage(translatePkg);
+                Intent sendIntent = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, text)
+                    .setPackage(translatePkg);
+                boolean ok = tryStartFirstAvailableIntent(processTextIntent, sendIntent);
+                result.success(ok);
+              } else {
+                result.notImplemented();
+              }
+            });
   }
 
   private void ensureMediaSession() {

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../data/indexed_book_scanner.dart';
 import '../util/book_search_service.dart';
 import '../util/book_storage_service.dart';
+import 'book_item_dialogs.dart';
 
 class _SearchControlItem {
   final int id;
@@ -31,10 +32,16 @@ class _SearchControlItem {
 /// kun käyttäjä avaa kirjan pitkällä painalluksella lukemista varten.
 class BookSearchPage extends StatefulWidget {
   final List<IndexedBook> kirjat;
+  final List<String> kaikkiKokoelmat;
+  final ValueChanged<IndexedBook>? onKirjaPaivitetty;
+  final ValueChanged<IndexedBook>? onKirjaPoistettu;
 
   const BookSearchPage({
     super.key,
     required this.kirjat,
+    this.kaikkiKokoelmat = const [],
+    this.onKirjaPaivitetty,
+    this.onKirjaPoistettu,
   });
 
   @override
@@ -46,6 +53,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   int _nextControlId = 1;
   bool _caseSensitive = false;
 
+  late List<IndexedBook> _kaikkiKirjat;
   bool _hakuSuoritettu = false;
   bool _ladattuTallennetutEhdot = false;
   List<IndexedBook> _tulokset = [];
@@ -54,13 +62,14 @@ class _BookSearchPageState extends State<BookSearchPage> {
   @override
   void initState() {
     super.initState();
+    _kaikkiKirjat = List<IndexedBook>.from(widget.kirjat);
     _alustaHakutila();
   }
 
   Future<void> _alustaHakutila() async {
     // 1. Jos istunnossa on edellinen haku ja tulokset (esim. palattu lukemasta kirjaa),
     // palautetaan molemmat heti kunnes uusi haku tehdään.
-    final istunto = BookSearchService.haeIstunnosta(widget.kirjat);
+    final istunto = BookSearchService.haeIstunnosta(_kaikkiKirjat);
     if (istunto != null && istunto.ehdot.isNotEmpty) {
       setState(() {
         _korvaaKontrollit(istunto.ehdot);
@@ -148,7 +157,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
     }
     final ehdot = _nykyisetEhdot();
     final suodatetut = BookSearchService.suodataKirjat(
-      widget.kirjat,
+      _kaikkiKirjat,
       ehdot,
       caseSensitive: _caseSensitive,
     );
@@ -228,6 +237,52 @@ class _BookSearchPageState extends State<BookSearchPage> {
     );
     _tallennaEhdotLevylle();
     Navigator.pop(context, kirja);
+  }
+
+  List<String> _haeKokoelmatMuokkaukseen() {
+    final Set<String> all = {...widget.kaikkiKokoelmat};
+    for (final k in _kaikkiKirjat) {
+      all.addAll(k.collections);
+    }
+    final list = all.where((s) => s.trim().isNotEmpty).toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  Future<void> _muokkaaKirjanTietoja(IndexedBook kirja) async {
+    final bool tallennettu = await BookItemDialogs.naytaMuokkausDialogi(
+      context,
+      kirja,
+      kaikkiKokoelmat: _haeKokoelmatMuokkaukseen(),
+    );
+    if (!tallennettu || !mounted) return;
+    final idx = _kaikkiKirjat.indexWhere((k) => k.path == kirja.path);
+    if (idx != -1) {
+      _kaikkiKirjat[idx] = kirja;
+    }
+    widget.onKirjaPaivitetty?.call(kirja);
+    _suoritaHaku(piilotaNappaimisto: false);
+  }
+
+  Future<void> _vahvistaJaPoistaKirja(IndexedBook kirja) async {
+    final bool poistettu = await BookItemDialogs.vahvistaJaPoistaKirja(
+      context,
+      kirja,
+    );
+    if (!poistettu || !mounted) return;
+    setState(() {
+      _kaikkiKirjat.removeWhere((k) => k.path == kirja.path);
+      _tulokset.removeWhere((k) => k.path == kirja.path);
+      if (_expandedBookPath == kirja.path) {
+        _expandedBookPath = null;
+      }
+    });
+    BookSearchService.tallennaIstuntoon(
+      ehdot: _nykyisetEhdot(),
+      caseSensitive: _caseSensitive,
+      tulokset: _tulokset,
+    );
+    widget.onKirjaPoistettu?.call(kirja);
   }
 
   String _muotoileAikaleima(int timestampMs) {
@@ -578,34 +633,66 @@ class _BookSearchPageState extends State<BookSearchPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: kirja.isPdf ? Colors.red.shade50 : Colors.green.shade50,
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(
-                            color: kirja.isPdf ? Colors.red.shade200 : Colors.green.shade200,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            style: IconButton.styleFrom(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: Icon(Icons.edit_outlined, size: 18, color: Colors.blue.shade700),
+                            tooltip: 'Muokkaa kirjan metatietoja',
+                            onPressed: () => _muokkaaKirjanTietoja(kirja),
                           ),
-                        ),
-                        child: Text(
-                          kirja.isPdf ? 'PDF' : 'EPUB',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            color: kirja.isPdf ? Colors.red.shade800 : Colors.green.shade800,
+                          const SizedBox(width: 2),
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            style: IconButton.styleFrom(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: Icon(Icons.delete_outline, size: 18, color: Colors.red.shade400),
+                            tooltip: 'Poista kirja laitteelta',
+                            onPressed: () => _vahvistaJaPoistaKirja(kirja),
                           ),
-                        ),
+                        ],
                       ),
-                      const SizedBox(height: 4),
-                      Icon(
-                        onAvattu ? Icons.expand_less : Icons.expand_more,
-                        color: onAvattu ? Colors.blueAccent : Colors.grey.shade600,
-                        size: 22,
+                      const SizedBox(height: 2),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: kirja.isPdf ? Colors.red.shade50 : Colors.green.shade50,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: kirja.isPdf ? Colors.red.shade200 : Colors.green.shade200,
+                              ),
+                            ),
+                            child: Text(
+                              kirja.isPdf ? 'PDF' : 'EPUB',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: kirja.isPdf ? Colors.red.shade800 : Colors.green.shade800,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            onAvattu ? Icons.expand_less : Icons.expand_more,
+                            color: onAvattu ? Colors.blueAccent : Colors.grey.shade600,
+                            size: 20,
+                          ),
+                        ],
                       ),
                     ],
                   ),

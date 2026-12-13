@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fepubreader/data/indexed_book_scanner.dart';
@@ -261,6 +263,88 @@ void main() {
         find.text('0 kirjaa — hakuehdoilla ei löytynyt yhtään kirjaa.'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('hakutulosrivillä on metatietojen muokkausikoni ja poistoikoni vahvistuksella', (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('fepub_search_edit_');
+      const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathProviderChannel, (call) async => tempDir.path);
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null);
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final kirjat = _luoTestiKirjat();
+      IndexedBook? paivitettyKirja;
+      IndexedBook? poistettuKirja;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BookSearchPage(
+            kirjat: kirjat,
+            onKirjaPaivitetty: (k) => paivitettyKirja = k,
+            onKirjaPoistettu: (k) => poistettuKirja = k,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Haetaan "Sinuhe" -> yksi hakutulosrivi
+      await tester.enterText(find.byType(TextField).first, 'Sinuhe');
+      await tester.pumpAndSettle();
+      expect(find.text('Sinuhe egyptiläinen'), findsOneWidget);
+
+      // Rivilta löytyvät sekä muokkaus- että poistoikoni
+      expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+
+      // 1. Testataan metatietojen muokkausdialogi
+      await tester.tap(find.byIcon(Icons.edit_outlined));
+      await tester.pumpAndSettle();
+      expect(find.text('Muokkaa kirjan tietoja'), findsOneWidget);
+
+      final titleField = find.widgetWithText(TextField, 'Sinuhe egyptiläinen');
+      expect(titleField, findsOneWidget);
+      await tester.enterText(titleField, 'Sinuhe (Uusi laitos)');
+      Future<void> tyhjennaIo() async {
+        for (int i = 0; i < 12; i++) {
+          await tester.pump();
+          await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 10)));
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.text('Tallenna'));
+      await tyhjennaIo();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(paivitettyKirja?.title, equals('Sinuhe (Uusi laitos)'));
+      expect(find.text('Sinuhe (Uusi laitos)'), findsOneWidget);
+
+      // 2. Testataan poistoikoni ja vahvistusdialogi: ensin Peruuta -> kirja säilyy
+      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.pumpAndSettle();
+      expect(find.text('Poistetaanko kirja?'), findsOneWidget);
+      expect(find.text('Ei (Peruuta)'), findsOneWidget);
+      expect(find.text('Kyllä, poista'), findsOneWidget);
+
+      await tester.tap(find.text('Ei (Peruuta)'));
+      await tester.pumpAndSettle();
+      expect(poistettuKirja, isNull);
+      expect(find.text('Sinuhe (Uusi laitos)'), findsOneWidget);
+
+      // 3. Vahvistetaan poisto -> kirja poistuu tuloksista ja callback kutsutaan
+      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kyllä, poista'));
+      await tyhjennaIo();
+
+      expect(poistettuKirja?.path, equals('/storage/emulated/0/Books/sinuhe.pdf'));
+      expect(find.text('Sinuhe (Uusi laitos)'), findsNothing);
     });
   });
 }
