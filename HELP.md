@@ -57,26 +57,30 @@ Tämä opas kuvaa **fepubreader**-kirjanlukijan keskeiset toiminnot kirjahyllyst
 
 ---
 
-## 4. Tekstin valinta, kääntäminen ja kirjanmerkit
+## 4. Tekstin valinta, valintayksiköt, kääntäminen ja kirjanmerkit
 
-Kun maalaat tekstiä kirjassa:
-- **Kopioi**, **Verkkohaku**, **Tekoälyhaku** (sis. äänihaun).
-- **Käännä / Sanakirja:**
-  - **Google Kääntäjä:** Lähettää maalatun tekstin suoraan puhelimen Google Kääntäjä -sovellukselle niin, että sana/lause on valmiina käännettävänä (tai avaa selaimessa, jos sovellusta ei ole asennettu).
-  - **Sanakirja.org** ja **Wiktionary:** Avaavat suoraan hakutuloksen valitulle sanalle.
-- **Lue tästä (TTS):** Aloittaa ääneenluvun täsmälleen maalatusta kohdasta ja jatkaa siitä eteenpäin.
-- **Kirjanmerkki:** Tallentaa kirjanmerkin, värillisen yliviivauksen tai muistiinpanon (vietävissä Markdown-muodossa).
-- **Metaotsikkoon:** Asettaa valitun tekstin kirjan otsikoksi kirjahyllyyn.
+Kun maalaat tekstiä kirjassa (EPUB tai PDF), tekstin yläpuolelle avautuu **valkoinen toimintovalikko** ja näytön alareunaan **musta valintapaneeli**:
+- **Loogiset valintayksiköt (`1 sana ▼`):** Napauta keskellä olevaa yksikkövalitsinta vaihtaaksesi yksiköksi **sana** (oletus), **lause**, **kappale** tai **otsikon kappaleet**. Lausevalinta ylittää yksittäiset rivinvaihdot ja tunnistaa tarkasti lauseen alun sekä lopetusmerkin.
+- **Määrän säätö ja siirto (`<<`, `<`, `>`, `>>`):** `<` (*Vähennä*) ja `>` (*+ Laajenna*) muuttavat valitun yksikön kappalemäärää (`x` yksikköä), ja `<<` / `>>` siirtävät `x` yksikön laajuista maalausta vasemmalle tai oikealle.
+- **Molemmat valikot näkyvissä yhdessä:** Valkoinen ylävalikko pysyy näkyvissä alavalikon säätimiä käytettäessä, ja molempien valikoiden toiminnot kohdistuvat päivitettyyn maalaukseen, kunnes suljet jommankumman valikon tai valitset toiminnon:
+  - **Kopioi**, **Verkkohaku**, **Tekoälyhaku** (sis. äänihaun).
+  - **Käännä / Sanakirja:**
+    - **Google Kääntäjä:** Lähettää maalatun tekstin suoraan puhelimen Google Kääntäjä -sovellukselle niin, että sana/lause on valmiina käännettävänä (tai avaa selaimessa, jos sovellusta ei ole asennettu).
+    - **Sanakirja.org** ja **Wiktionary:** Avaavat suoraan hakutuloksen valitulle sanalle.
+  - **Lue tästä (TTS):** Aloittaa ääneenluvun täsmälleen maalatusta kohdasta ja jatkaa siitä eteenpäin.
+  - **Kirjanmerkki:** Tallentaa kirjanmerkin, värillisen yliviivauksen tai muistiinpanon (vietävissä Markdown-muodossa).
+  - **Metaotsikkoon:** Asettaa valitun tekstin kirjan otsikoksi kirjahyllyyn.
 
 ---
 
 ## 5. Ääneenluku (TTS)
 
 - **Aloitus / Tauko / Jatko:** Napauta yläpalkin TTS-ikonia. Kun puhe on päällä tai tauolla, alareunaan ilmestyy leijuva TTS-ohjainpalkki (`-3 sanaa`, `Play/Pause`, keltainen `Puheasetukset`, `Stop`, `+3 sanaa` sekä vedettävä puhekohtaslideri).
-- **Tauon aikana:** Vieritys ja zoomaus ovat täysin vapaita; puheen jatkuessa näkymä keskittyy takaisin puhuttuun sanaan.
+- **Tauon aikana ja jatkettaessa:** Tauolla (Pause) vieritys, zoomaus ja muiden sivujen selailu ovat täysin vapaita, ja maalattu TTS-sana pysyy alkuperäisessä tauotuskohdassa. Painettaessa **Jatka puhetta** näkymä palaa automaattisesti takaisin tauotetulle sivulle ja sanalle ja jatkaa lukemista siitä.
+- **Lopetus (`Stop`):** Pysäyttää puheen kokonaan ja poistaa TTS-maalauksen, minkä jälkeen selailu, sivun alusta aloittaminen sekä tekstin maalaus / `Lue tästä (TTS)` toimivat normaalisti nykyisestä kohdasta.
 - **Kieli, puhenopeus ja uniajastin:** Avaa **pitämällä TTS-ikonia pohjassa** tai painamalla leijuvan TTS-palkin **keltaista ikonia**. Voit säätää nopeutta (`0.4x – 2.0x`), asettaa uniajastimen (*15 / 30 / 45 / 60 min* tai *Luvun loppuun*), vaihtaa kieltä/ääntä tai ladata puuttuvia offline-äänipaketteja.
 - **2 näkymän TTS:** Kummallakin näkymällä (`N1` ja `N2`) on oma puhekohta ja sanakorostus; näkymät lukevat vuorotellen.
-- **Lukukohdan tallennus:** Poistuessasi kirjasta (myös tauko-tilassa) TTS-kohta tallentuu ja palautuu seuraavalla avauskerralla.
+- **Käynnistys ja lukukohdan tallennus:** Poistuessasi kirjasta (myös tauko-tilassa) TTS-kohta tallentuu. Kun avaat sovelluksen uudelleen ja TTS oli päällä ennen poistumista, sovellus avautuu kirjahyllyyn odottamaan kirjavalintaasi. Kirjaa avattaessa tarkistetaan, oliko siinä TTS päällä: jos oli, siirrytään tallennettuun kohtaan ja jatketaan puhetta maalatusta sanasta; muuten avataan viimeksi selailtu lukukohta.
 
 ---
 

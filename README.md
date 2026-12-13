@@ -40,21 +40,26 @@ A Flutter-based **EPUB, PDF, and MOBI/PRC e-book reader** for Android (and deskt
   - Tap the **Jump History icon** to the right of the page slider to return to any of the last **10 jump origins** per pane.
 - **Themes, Bookmarks & Highlights:** Light, Sepia, and Night modes; adjustable line height and font family (EPUB); persistent color highlights, bookmarks, notes, and Markdown export.
 
-### 5. Text Selection Actions
-Selecting text in either EPUB or PDF provides:
-- **Copy**, **Web Search**, and **AI Search** (with optional voice input via `speech_to_text`).
-- **Translate / Dictionary:**
-  - **Google Translate:** On Android, sends the selected word/phrase directly to the Google Translate app (`ACTION_PROCESS_TEXT` / `ACTION_SEND`) so it appears pre-filled and ready to translate (falling back to `translate.google.com` in the browser if the app is not installed).
-  - **Sanakirja.org** & **Wiktionary:** Opens direct lookup pages with the selected term pre-filled.
-- **Read from here (TTS):** Starts speech synthesis from the exact selected word/page and continues reading forward.
-- **Bookmark / Highlight** and **Set as book meta title**.
+### 5. Text Selection & Progressive Selection Panel
+Selecting text in either EPUB or PDF opens both the **top white context menu** and the **bottom black selection control panel** (`SelectionControlPanel`):
+- **Logical selection units (`1 sana ▼`):** Tap the center unit pill to switch between **sana** (*word*, default), **lause** (*sentence*), **kappale** (*paragraph*), and **otsikon kappaleet** (*heading section*). Sentence boundaries span single line wraps and preserve decimals/numbered headings, and PDF selections are highlighted line-by-line.
+- **Adjust & shift (`<<`, `<`, `>`, `>>`):** `<` / `Vähennä` and `>` / `+ Laajenna` decrease or increase the number of selected units (`x` of the active unit), while `<<` and `>>` shift the `x`-unit selection left or right through the text.
+- **Synchronized menus:** The white top context menu remains visible while you adjust or shift the highlight from the bottom panel, and all actions in both menus operate on the updated selection until you close either menu or trigger an action:
+  - **Copy**, **Web Search**, and **AI Search** (with optional voice input via `speech_to_text`).
+  - **Translate / Dictionary:**
+    - **Google Translate:** On Android, sends the selected word/phrase directly to the Google Translate app (`ACTION_PROCESS_TEXT` / `ACTION_SEND`) so it appears pre-filled and ready to translate (falling back to `translate.google.com` in the browser if the app is not installed).
+    - **Sanakirja.org** & **Wiktionary:** Opens direct lookup pages with the selected term pre-filled.
+  - **Read from here (TTS):** Starts speech synthesis from the exact selected word/page and continues reading forward.
+  - **Bookmark / Highlight** and **Set as book meta title**.
 
 ### 6. Text-to-Speech (TTS)
 - **Live word highlighting & auto-centering:** Highlights each spoken word in both EPUB and PDF and scrolls smoothly to keep it visible—including horizontal centering when zoomed in wider than the screen.
 - **Floating TTS control bar:** Appears when TTS is active or paused, offering a seek slider (`0%–100%`), `-3 words`, `Play/Pause`, yellow **Speech Settings** button (speed `0.4x–2.0x`, language/voice picker, offline voice pack installation/management, sleep timer for `15/30/45/60 min` or `End of chapter`), `Stop`, and `+3 words`.
-- **Free scroll/zoom while paused:** Pausing TTS lets you freely scroll and zoom without snap-back; resuming re-centers on the active word.
+- **Pause vs. Stop & browsing:**
+  - **While paused:** You can freely scroll, zoom, and browse to other pages; the highlighted TTS word remains anchored at the paused position. Pressing **Resume** returns the view to the paused page/word and continues speaking from it.
+  - **After Stop:** Clears the TTS highlight and position so normal browsing, starting TTS from the current page, and text selection (`Lue tästä`) work from the current location.
 - **2-View independent TTS:** Both `N1` and `N2` maintain their own TTS page, word offset, and highlight and take turns speaking.
-- **State persistence:** Exiting a book while TTS is playing or paused saves the exact TTS page, word offset, and language and restores it when reopening the book.
+- **Startup & state persistence:** Exiting a book while TTS is playing or paused saves the exact TTS page, word offset, and language. On app restart, if TTS was active before exiting, the app opens at the **bookshelf** and waits for you to choose a book; opening a book with a saved TTS state jumps to that TTS position and resumes speaking from the highlighted word, whereas books without a saved TTS state open at the last browsed position.
 
 ### 7. Backup & Restore (JSON)
 From **Settings (`⚙️`) -> Varmuuskopiointi ja palautus (JSON)**, you can export and restore reading positions, TTS positions, reader settings, bookmarks, highlights, notes, collections, and custom metadata as a single JSON file.

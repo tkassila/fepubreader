@@ -7,7 +7,7 @@ Tämä dokumentti kuvaa **fepubreader**-sovelluksen keskeisen rakenteen, tietovi
 ## 1. Hakemistorakenne
 
 ### Dart / Flutter (`lib/`)
-- `lib/main.dart` — Sovelluksen käynnistys, `/Books`-oletuskansion alustus ja `BookStorageService.alusta`.
+- `lib/main.dart` — Sovelluksen käynnistys, `/Books`-oletuskansion alustus, `BookStorageService.alusta` sekä käynnistyslogiikka (`AloituksenOhjaaja`: jos TTS oli päällä ennen poistumista, avataan kirjahylly odottamaan kirjavalintaa).
 - `lib/data/indexed_book_scanner.dart` — `IndexedBook`-malli, `kirja_indeksi.json`:n luku ja atominen tallennus (`.tmp` -> `rename`), kansikuvien generointi ja välimuisti sekä `synkronoiKirjahakemisto` / `odotaUudelleenSkannaus` / `tarkistaMuutoksetTaustalla`.
 - `lib/util/`
   - `calibre_metadata_service.dart` — `/Books/calibre_metadata.json`-luettelon (`schemaVersion: 1`, `booksByFileName`) lataus ja 3-portainen haku (tarkka nimi, kirjainkoosta riippumaton nimi, `.mobi`/`.prc` -> `.epub` runkohaku).
@@ -17,7 +17,7 @@ Tämä dokumentti kuvaa **fepubreader**-sovelluksen keskeisen rakenteen, tietovi
   - `book_navigation_helper.dart` — Kumulatiivinen lukuedistyminen, TTS-sanahaku (`etsiTtsSanaOsuma`), suurennetun rivin vaakakeskitys (`laskeSuurennettuTtsKeskitys`), näkyvän PDF-sivun ratkaisu (`ratkaiseNakyvaPdfSivu`) sekä TOC/indeksilinkkien tunnistus.
   - `book_search_service.dart` — Kumulatiivinen AND-metatietosuodatus, istuntomuisti (`_sessionCriteria` / `_sessionResultPaths`) ja hakuehtojen tallennus `SharedPreferences`-muistiin.
   - `text_action_helper.dart` — Kopiointi, verkkohaku, tekoälyhaku, Google Kääntäjä (`avaaGoogleKaantaja`), Sanakirja.org ja Wiktionary.
-  - `reading_position_service.dart`, `bookmark_service.dart`, `reader_settings_service.dart`, `backup_service.dart`, `jump_history_manager.dart`, `progressive_text_selector.dart`, `text_encoding_helper.dart`, `pdf_metadata_channel.dart`, `voice_service.dart`, `screen_wake_helper.dart`, `permission_helper.dart`.
+  - `reading_position_service.dart`, `bookmark_service.dart`, `reader_settings_service.dart`, `backup_service.dart`, `jump_history_manager.dart`, `progressive_text_selector.dart` (`SelectionUnit`: `sana`, `lause`, `kappale`, `otsikon kappaleet` sekä `SelectionControlPanel`), `text_encoding_helper.dart`, `pdf_metadata_channel.dart`, `voice_service.dart`, `screen_wake_helper.dart`, `permission_helper.dart`.
 - `lib/view/`
   - `list_book_page.dart` — Kirjahylly, suodattimet, kokoelmat, `WidgetsBindingObserver` (`resumed`-synkronointi) ja asetukset.
   - `book_search_page.dart` — Erillinen moniehdollinen metatietohakusivu.
@@ -67,5 +67,5 @@ Tämä dokumentti kuvaa **fepubreader**-sovelluksen keskeisen rakenteen, tietovi
 - `test/calibre_metadata_test.dart` — `calibre_metadata.json`-parsinta, käsin tuodut kirjat + JSON-päivitykset, orvot tiedostot/metatiedot ja tyhjennys.
 - `test/book_search_test.dart` — Moniehdollinen haku, istunto- ja levytallennus, dynaaminen 0-tulos sekä tulosrivin muokkaus ja poisto vahvistuksella.
 - `test/book_tts_test.dart` — Tekstin esikäsittely (HTML & PDF), chunk-jako, `stop()`-nollaus, 2-näkymän vuorottelu, offline-äänien valinta ja PDF-sivun ratkaisu.
-- `test/reader_features_test.dart` — Hyppyhistoria, lukuasetukset, kirjanmerkit, kumulatiivinen lukuedistyminen, TTS-vaakakeskitys, 6 sivun pienoiskuvanäkymä ja JSON-varmuuskopiointi.
+- `test/reader_features_test.dart` — Hyppyhistoria, lukuasetukset, kirjanmerkit, kumulatiivinen lukuedistyminen, TTS-vaakakeskitys, 6 sivun pienoiskuvanäkymä, `ProgressiveTextSelector` / `SelectionControlPanel` ja JSON-varmuuskopiointi.
 - `test/book_navigation_helper_test.dart` — EPUB/PDF-sisällysluettelo- ja indeksinavigointi 1- ja 2-näkymän tilassa.
