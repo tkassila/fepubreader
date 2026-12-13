@@ -8,6 +8,7 @@ import 'package:fepubreader/util/book_navigation_helper.dart';
 import 'package:fepubreader/util/book_tts_service.dart';
 import 'package:fepubreader/util/bookmark_service.dart';
 import 'package:fepubreader/util/jump_history_manager.dart';
+import 'package:fepubreader/util/progressive_text_selector.dart';
 import 'package:fepubreader/util/reader_settings_service.dart';
 import 'package:fepubreader/view/toc_page_thumbnail_strip.dart';
 
@@ -454,6 +455,187 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(valitutSivut, equals([expectedPage]));
+    });
+  });
+
+  group('ProgressiveTextSelector & SelectionControlPanel', () {
+    test('initFromSelection, expandSelection (+ Laajenna), shrinkSelection (<) ja shift (<< / >>) toimivat sanoilla ja lauseilla', () {
+      const fullText =
+          'Ensimmäinen lause alkaa tästä hienosti nyt. Toinen lause jatkaa heti perään.\n\nKolmas kappale tuo uuden aiheen.';
+      final selector = ProgressiveTextSelector();
+
+      final init = selector.initFromSelection(
+        fullText: fullText,
+        selectedText: 'lause',
+      );
+      expect(init, isNotNull);
+      expect(init!.selectedText, equals('lause'));
+      expect(init.levelText, equals('1 sana'));
+      expect(init.canShrink, isFalse);
+      expect(init.canExpand, isTrue);
+      expect(init.canShiftLeft, isTrue);
+      expect(init.canShiftRight, isTrue);
+
+      // Siirretään 1 sana vasemmalle (<<) -> "Ensimmäinen"
+      final shiftedLeft = selector.shiftSelectionLeft();
+      expect(shiftedLeft!.selectedText, equals('Ensimmäinen'));
+      expect(shiftedLeft.levelText, equals('1 sana'));
+      expect(shiftedLeft.canShiftLeft, isFalse);
+
+      // Siirretään 1 sana oikealle (>>) -> "lause"
+      final shiftedRight = selector.shiftSelectionRight();
+      expect(shiftedRight!.selectedText, equals('lause'));
+      expect(shiftedRight.levelText, equals('1 sana'));
+
+      // Laajennetaan (+ Laajenna / >) -> pysyy sanayksikössä: 2 sanaa -> 3 sanaa -> 4 sanaa -> 5 sanaa
+      final exp1 = selector.expandSelection();
+      expect(exp1!.selectedText, equals('lause alkaa'));
+      expect(exp1.levelText, equals('2 sanaa'));
+      expect(exp1.unit, equals(SelectionUnit.word));
+      expect(exp1.canShrink, isTrue);
+
+      final exp2 = selector.expandSelection();
+      expect(exp2!.selectedText, equals('lause alkaa tästä'));
+      expect(exp2.levelText, equals('3 sanaa'));
+
+      final exp3 = selector.expandSelection();
+      expect(exp3!.levelText, equals('4 sanaa'));
+      final exp4 = selector.expandSelection();
+      expect(exp4!.levelText, equals('5 sanaa'));
+
+      // Supistetaan (< / Vähennä) -> 4 sanaa
+      final shrunkWord = selector.shrinkSelection();
+      expect(shrunkWord!.levelText, equals('4 sanaa'));
+
+      // Vaihdetaan yksiköksi 'lause' -> 1 lause
+      final asSentence = selector.setSelectionUnit(SelectionUnit.sentence);
+      expect(asSentence!.unit, equals(SelectionUnit.sentence));
+      expect(asSentence.levelText, equals('1 lause'));
+      expect(asSentence.selectedText, contains('Ensimmäinen lause alkaa tästä hienosti nyt.'));
+
+      // Siirretään 1 lause oikealle (>>) -> toinen lause
+      final nextSentence = selector.shiftSelectionRight();
+      expect(nextSentence!.levelText, equals('1 lause'));
+      expect(nextSentence.selectedText, contains('Toinen lause jatkaa'));
+
+      // Lisätään lauseiden määrää (>) -> 2 lausetta
+      final twoSentences = selector.expandSelection();
+      expect(twoSentences!.levelText, equals('2 lausetta'));
+
+      // Vaihdetaan yksiköksi 'kappale' -> 1 kappale
+      final asParagraph = selector.setSelectionUnit(SelectionUnit.paragraph);
+      expect(asParagraph!.unit, equals(SelectionUnit.paragraph));
+      expect(asParagraph.levelText, equals('1 kappale'));
+
+      // Monirivinen lause ja otsikon kappaleet:
+      const multiLinePdfText =
+          '1. Introduction\n\n'
+          'First sentence starts here\nand continues across a line break.\n'
+          'Second sentence begins on\nthe next line and ends here!\n\n'
+          '2. Methods\n\n'
+          'New paragraph starts with 3.14 decimal.';
+      final ml = ProgressiveTextSelector();
+      ml.initFromSelection(fullText: multiLinePdfText, selectedText: 'continues');
+      final mlSentence = ml.setSelectionUnit(SelectionUnit.sentence);
+      expect(mlSentence!.levelText, equals('1 lause'));
+      expect(
+        mlSentence.selectedText,
+        equals('First sentence starts here\nand continues across a line break.'),
+      );
+
+      final mlNext = ml.shiftSelectionRight();
+      expect(mlNext!.levelText, equals('1 lause'));
+      expect(
+        mlNext.selectedText,
+        equals('Second sentence begins on\nthe next line and ends here!'),
+      );
+
+      final mlThird = ml.shiftSelectionRight();
+      expect(mlThird!.selectedText, equals('2. Methods'));
+
+      // Vaihdetaan yksiköksi 'otsikon kappaleet'
+      final mlHeading = ml.setSelectionUnit(SelectionUnit.headingSection);
+      expect(mlHeading!.unit, equals(SelectionUnit.headingSection));
+      expect(mlHeading.levelText, equals('1 otsikon kappaleet'));
+      expect(mlHeading.selectedText, contains('2. Methods'));
+      expect(mlHeading.selectedText, contains('New paragraph starts with 3.14 decimal.'));
+
+      // Siirretään otsikon kappaleet vasemmalle (<<) -> ensimmäinen otsikko + sen kappaleet
+      final prevHeading = ml.shiftSelectionLeft();
+      expect(prevHeading!.selectedText, contains('1. Introduction'));
+      expect(prevHeading.selectedText, contains('Second sentence begins on'));
+    });
+
+    testWidgets('SelectionControlPanel näyttää suurennetut << < [yksikkö] > >> ja yksikkövalikon', (tester) async {
+      int shiftLeftCount = 0;
+      int shrinkCount = 0;
+      int expandCount = 0;
+      int shiftRightCount = 0;
+      SelectionUnit? pickedUnit;
+
+      final res = ProgressiveSelectionResult(
+        selectedText: 'Introduction',
+        noticeText: 'Valittu: 1 sana (1 sanaa)',
+        levelText: '1 sana',
+        unit: SelectionUnit.word,
+        sentenceCount: 1,
+        paragraphCount: 1,
+        wordCount: 1,
+        canShrink: true,
+        canExpand: true,
+        canShiftLeft: true,
+        canShiftRight: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              children: [
+                SelectionControlPanel(
+                  result: res,
+                  onUnitChanged: (u) => pickedUnit = u,
+                  onShiftLeft: () => shiftLeftCount++,
+                  onShrink: () => shrinkCount++,
+                  onExpand: () => expandCount++,
+                  onShiftRight: () => shiftRightCount++,
+                  onDismiss: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('1 sana'), findsOneWidget);
+      expect(find.text('+ Laajenna'), findsOneWidget);
+      expect(find.byIcon(Icons.keyboard_double_arrow_left), findsOneWidget);
+      expect(find.byIcon(Icons.chevron_left), findsOneWidget);
+      expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+      expect(find.byIcon(Icons.keyboard_double_arrow_right), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.keyboard_double_arrow_left));
+      await tester.tap(find.byIcon(Icons.chevron_left));
+      await tester.tap(find.byIcon(Icons.chevron_right));
+      await tester.tap(find.byIcon(Icons.keyboard_double_arrow_right));
+      await tester.tap(find.text('+ Laajenna'));
+      await tester.pump();
+
+      expect(shiftLeftCount, equals(1));
+      expect(shrinkCount, equals(1));
+      expect(expandCount, equals(2));
+      expect(shiftRightCount, equals(1));
+
+      // Avataan yksikkövalikko keskeltä ja valitaan 'otsikon kappaleet'
+      await tester.tap(find.text('1 sana'));
+      await tester.pumpAndSettle();
+      expect(find.text('sana'), findsOneWidget);
+      expect(find.text('lause'), findsOneWidget);
+      expect(find.text('kappale'), findsOneWidget);
+      expect(find.text('otsikon kappaleet'), findsOneWidget);
+      await tester.tap(find.text('otsikon kappaleet'));
+      await tester.pumpAndSettle();
+      expect(pickedUnit, equals(SelectionUnit.headingSection));
     });
   });
 }

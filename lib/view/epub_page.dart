@@ -536,20 +536,14 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
   }
 
   void _kaynnistaValintaAjastin() {
+    // Valintapaneeli pysyy näkyvissä kunnes käyttäjä valitsee toiminnon tai sulkee valinnan.
     _valintaAjastin?.cancel();
-    _valintaAjastin = Timer(const Duration(seconds: 5), () {
-      if (mounted) {
-        setState(() {
-          _valintaIlmoitus = null;
-          _progressiveResult = null;
-        });
-      }
-    });
   }
 
   void _nollaaValinta() {
     _valintaAjastin?.cancel();
     _progressiveSelector.reset();
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _progressiveResult = null;
       _valintaIlmoitus = null;
@@ -557,26 +551,41 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
     });
   }
 
-  void _naytaValintaIlmoitus(String teksti, {int? viewIndex}) {
+  void _naytaValintaIlmoitus(String teksti, {int? viewIndex, int? chapterIndex}) {
     final clean = teksti.trim();
     if (clean.isEmpty) return;
     final int kohde = viewIndex ?? _kohdeNakyma;
+    final int chIdx = chapterIndex ?? ((kohde == 1 ? _nykyinenSivu : _nykyinenSivu2) - 1);
     _viimeisinValittuTeksti = clean;
-    final ilmoitus = ProgressiveTextSelector.muodostaIlmoitusteksti(clean);
+
+    ProgressiveSelectionResult? rangeRes;
+    if (chIdx >= 0 && chIdx < _kappaleet.length) {
+      final plainText = BookTtsService.valmisteleTekstiPuheeksi(
+        _kappaleet[chIdx].htmlContent ?? '',
+      );
+      rangeRes = _progressiveSelector.initFromSelection(
+        fullText: plainText,
+        selectedText: clean,
+      );
+    }
+
+    final ilmoitus = rangeRes?.noticeText ?? ProgressiveTextSelector.muodostaIlmoitusteksti(clean);
+    final words = clean.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
     setState(() {
       _valinnanNakyma = kohde;
       if (_kaksiNayttoa) _aktiivinenNakyma = kohde;
       _valintaIlmoitus = ilmoitus;
-      _progressiveResult = ProgressiveSelectionResult(
-        selectedText: clean,
-        noticeText: ilmoitus,
-        levelText: 'Valittu',
-        sentenceCount: 1,
-        paragraphCount: 1,
-        wordCount: clean.split(RegExp(r'\s+')).length,
-        canShrink: false,
-        canExpand: true,
-      );
+      _progressiveResult = rangeRes ??
+          ProgressiveSelectionResult(
+            selectedText: clean,
+            noticeText: ilmoitus,
+            levelText: words == 1 ? '1 sana' : '$words sanaa',
+            sentenceCount: 1,
+            paragraphCount: 1,
+            wordCount: words,
+            canShrink: words > 1,
+            canExpand: true,
+          );
     });
     _kaynnistaValintaAjastin();
   }
@@ -624,12 +633,8 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
     _kaynnistaValintaAjastin();
   }
 
-  void _laajennaValintaa() {
-    final chapterIndex = (_valinnanNakyma == 1 ? _nykyinenSivu : _nykyinenSivu2) - 1;
-    final scope = _chapterScopes[chapterIndex];
-    if (scope == null) return;
-
-    final result = _progressiveSelector.expand(scope: scope);
+  void _paivitaProgressiveTulos(ProgressiveSelectionResult? result) {
+    if (result == null) return;
     setState(() {
       _progressiveResult = result;
       _valittuEpubTeksti = result.selectedText;
@@ -639,19 +644,44 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
     _kaynnistaValintaAjastin();
   }
 
-  void _vahennaValintaa() {
+  void _laajennaValintaa() {
+    if (_progressiveSelector.hasRangeSelection) {
+      _paivitaProgressiveTulos(_progressiveSelector.expandSelection());
+      return;
+    }
     final chapterIndex = (_valinnanNakyma == 1 ? _nykyinenSivu : _nykyinenSivu2) - 1;
     final scope = _chapterScopes[chapterIndex];
     if (scope == null) return;
+    _paivitaProgressiveTulos(_progressiveSelector.expand(scope: scope));
+  }
 
-    final result = _progressiveSelector.shrink(scope: scope);
-    setState(() {
-      _progressiveResult = result;
-      _valittuEpubTeksti = result.selectedText;
-      _viimeisinValittuTeksti = result.selectedText;
-      _valintaIlmoitus = result.noticeText;
-    });
-    _kaynnistaValintaAjastin();
+  void _vahennaValintaa() {
+    if (_progressiveSelector.hasRangeSelection) {
+      _paivitaProgressiveTulos(_progressiveSelector.shrinkSelection());
+      return;
+    }
+    final chapterIndex = (_valinnanNakyma == 1 ? _nykyinenSivu : _nykyinenSivu2) - 1;
+    final scope = _chapterScopes[chapterIndex];
+    if (scope == null) return;
+    _paivitaProgressiveTulos(_progressiveSelector.shrink(scope: scope));
+  }
+
+  void _siirraValintaaVasemmalle() {
+    if (_progressiveSelector.hasRangeSelection) {
+      _paivitaProgressiveTulos(_progressiveSelector.shiftSelectionLeft());
+    }
+  }
+
+  void _siirraValintaaOikealle() {
+    if (_progressiveSelector.hasRangeSelection) {
+      _paivitaProgressiveTulos(_progressiveSelector.shiftSelectionRight());
+    }
+  }
+
+  void _vaihdaValintaYksikko(SelectionUnit unit) {
+    if (_progressiveSelector.hasRangeSelection) {
+      _paivitaProgressiveTulos(_progressiveSelector.setSelectionUnit(unit));
+    }
   }
 
   /// Korvaa hakutermin turvallisesti vain HTML-tekstiosuuksissa (ei tagien sisällä).
@@ -1524,16 +1554,36 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
   }
 
   // 2d) Jatkaa valitun näkymän (1 tai 2) puhetta tauon jälkeen pysäytyssanasta
+  // ja palaa takaisin puheen tauotuskohtaan, vaikka lukija olisi selannut muualle.
   void _jatkaPuhetta([int viewIndex = 1]) {
     _asetaAktiivinenNakyma(viewIndex);
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
-    final int sivu = _ratkaiseNakyvaEpubSivu(viewIndex);
+    if (_kappaleet.isEmpty) return;
 
-    if (_kappaleet.isEmpty || sivu < 1 || sivu > _kappaleet.length) return;
-    if (tts.currentFullText.trim().isEmpty || tts.currentPageNumber != sivu) {
-      _aloitaPuheNykyiseltaSivulta(viewIndex: viewIndex, pakotaSivu: sivu);
+    if (tts.currentFullText.trim().isEmpty ||
+        tts.currentPageNumber < 1 ||
+        tts.currentPageNumber > _kappaleet.length) {
+      final int sivu = _ratkaiseNakyvaEpubSivu(viewIndex);
+      if (sivu >= 1 && sivu <= _kappaleet.length) {
+        _aloitaPuheNykyiseltaSivulta(viewIndex: viewIndex, pakotaSivu: sivu);
+      }
       return;
     }
+
+    final int ttsSivu = tts.currentPageNumber;
+    final int visSivu = _ratkaiseNakyvaEpubSivu(viewIndex);
+    final pageCtrl = viewIndex == 1 ? _sivuOhjain : _sivuOhjain2;
+    if (ttsSivu != visSivu && pageCtrl.hasClients) {
+      setState(() {
+        if (viewIndex == 1) {
+          _nykyinenSivu = ttsSivu;
+        } else {
+          _nykyinenSivu2 = ttsSivu;
+        }
+      });
+      pageCtrl.jumpToPage(ttsSivu - 1);
+    }
+
     _vieritaTtsSanaKeskelle(viewIndex, fallbackRatio: tts.currentProgressRatio, pakota: true);
     tts.resume();
   }
@@ -1839,44 +1889,63 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
               if (_progressiveResult != null)
                 SelectionControlPanel(
                   result: _progressiveResult,
+                  onUnitChanged: _vaihdaValintaYksikko,
                   onExpand: _laajennaValintaa,
                   onShrink: _vahennaValintaa,
+                  onShiftLeft: _siirraValintaaVasemmalle,
+                  onShiftRight: _siirraValintaaOikealle,
                   onCopy: () {
-                    if (_viimeisinValittuTeksti.isNotEmpty) {
-                      TextActionHelper.kopioiLeikepoydalle(context, _viimeisinValittuTeksti);
+                    final sel = _viimeisinValittuTeksti;
+                    if (sel.isNotEmpty) {
+                      _nollaaValinta();
+                      TextActionHelper.kopioiLeikepoydalle(context, sel);
                     }
                   },
                   onWebSearch: () {
-                    if (_viimeisinValittuTeksti.isNotEmpty) {
-                      TextActionHelper.avaaVerkkohaku(context, _viimeisinValittuTeksti);
+                    final sel = _viimeisinValittuTeksti;
+                    if (sel.isNotEmpty) {
+                      _nollaaValinta();
+                      TextActionHelper.avaaVerkkohaku(context, sel);
                     }
                   },
                   onAiSearch: () {
-                    if (_viimeisinValittuTeksti.isNotEmpty) {
-                      TextActionHelper.avaaTekoalyhaku(context, _viimeisinValittuTeksti);
+                    final sel = _viimeisinValittuTeksti;
+                    if (sel.isNotEmpty) {
+                      _nollaaValinta();
+                      TextActionHelper.avaaTekoalyhaku(context, sel);
                     }
                   },
                   onTranslate: () {
-                    if (_viimeisinValittuTeksti.isNotEmpty) {
-                      TextActionHelper.avaaKaannosTaiSanakirja(context, _viimeisinValittuTeksti);
+                    final sel = _viimeisinValittuTeksti;
+                    if (sel.isNotEmpty) {
+                      _nollaaValinta();
+                      TextActionHelper.avaaKaannosTaiSanakirja(context, sel);
                     }
                   },
                   onReadFromHere: () {
-                    if (_viimeisinValittuTeksti.isNotEmpty) {
-                      _aloitaPuheValitustaTekstista(_viimeisinValittuTeksti, viewIndex: _valinnanNakyma);
+                    final sel = _viimeisinValittuTeksti;
+                    final view = _valinnanNakyma;
+                    if (sel.isNotEmpty) {
+                      _nollaaValinta();
+                      _aloitaPuheValitustaTekstista(sel, viewIndex: view);
                     }
                   },
                   onBookmark: () {
-                    if (_viimeisinValittuTeksti.isNotEmpty) {
+                    final sel = _viimeisinValittuTeksti;
+                    final view = _valinnanNakyma;
+                    if (sel.isNotEmpty) {
+                      _nollaaValinta();
                       _lisaaKirjanmerkki(
-                        valittuTeksti: _viimeisinValittuTeksti,
-                        viewIndex: _valinnanNakyma,
+                        valittuTeksti: sel,
+                        viewIndex: view,
                       );
                     }
                   },
                   onMetaotsikko: () {
-                    if (_viimeisinValittuTeksti.isNotEmpty) {
-                      _asetaMetaotsikoksi(_viimeisinValittuTeksti);
+                    final sel = _viimeisinValittuTeksti;
+                    if (sel.isNotEmpty) {
+                      _nollaaValinta();
+                      _asetaMetaotsikoksi(sel);
                     }
                   },
                   onDismiss: _nollaaValinta,
@@ -2109,7 +2178,11 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                       _valittuEpubTeksti = text;
                       if (text.trim().isNotEmpty) {
                         _viimeisinEiTyhjaEpubValinta = text;
-                        _naytaValintaIlmoitus(text, viewIndex: viewIndex);
+                        _naytaValintaIlmoitus(
+                          text,
+                          viewIndex: viewIndex,
+                          chapterIndex: index,
+                        );
                       }
                     },
                     contextMenuBuilder: (context, selectableRegionState) {
@@ -2117,14 +2190,16 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
 
                       final copyIdx = buttonItems.indexWhere((it) => it.type == ContextMenuButtonType.copy);
                       if (copyIdx != -1) {
-                        final orig = buttonItems[copyIdx];
                         buttonItems[copyIdx] = ContextMenuButtonItem(
                           type: ContextMenuButtonType.copy,
                           label: 'Kopioi',
                           onPressed: () {
-                            orig.onPressed?.call();
-                            _naytaValintaIlmoitus(_valittuEpubTeksti);
-                            TextActionHelper.kopioiLeikepoydalle(context, _valittuEpubTeksti);
+                            final valittu = _valittuEpubTeksti.trim().isNotEmpty
+                                ? _valittuEpubTeksti
+                                : _viimeisinEiTyhjaEpubValinta;
+                            selectableRegionState.hideToolbar();
+                            _nollaaValinta();
+                            TextActionHelper.kopioiLeikepoydalle(context, valittu);
                           },
                         );
                       }
@@ -2133,9 +2208,12 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                         ContextMenuButtonItem(
                           label: 'Verkkohaku',
                           onPressed: () {
+                            final valittu = _valittuEpubTeksti.trim().isNotEmpty
+                                ? _valittuEpubTeksti
+                                : _viimeisinEiTyhjaEpubValinta;
                             selectableRegionState.hideToolbar();
-                            _naytaValintaIlmoitus(_valittuEpubTeksti);
-                            TextActionHelper.avaaVerkkohaku(context, _valittuEpubTeksti);
+                            _nollaaValinta();
+                            TextActionHelper.avaaVerkkohaku(context, valittu);
                           },
                         ),
                       );
@@ -2144,9 +2222,12 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                         ContextMenuButtonItem(
                           label: 'Tekoälyhaku',
                           onPressed: () {
+                            final valittu = _valittuEpubTeksti.trim().isNotEmpty
+                                ? _valittuEpubTeksti
+                                : _viimeisinEiTyhjaEpubValinta;
                             selectableRegionState.hideToolbar();
-                            _naytaValintaIlmoitus(_valittuEpubTeksti);
-                            TextActionHelper.avaaTekoalyhaku(context, _valittuEpubTeksti);
+                            _nollaaValinta();
+                            TextActionHelper.avaaTekoalyhaku(context, valittu);
                           },
                         ),
                       );
@@ -2155,9 +2236,12 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                         ContextMenuButtonItem(
                           label: 'Käännä / Sanakirja',
                           onPressed: () {
+                            final valittu = _valittuEpubTeksti.trim().isNotEmpty
+                                ? _valittuEpubTeksti
+                                : _viimeisinEiTyhjaEpubValinta;
                             selectableRegionState.hideToolbar();
-                            _naytaValintaIlmoitus(_valittuEpubTeksti);
-                            TextActionHelper.avaaKaannosTaiSanakirja(context, _valittuEpubTeksti);
+                            _nollaaValinta();
+                            TextActionHelper.avaaKaannosTaiSanakirja(context, valittu);
                           },
                         ),
                       );
@@ -2172,6 +2256,7 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                                 ? _valittuEpubTeksti
                                 : _viimeisinEiTyhjaEpubValinta;
                             selectableRegionState.hideToolbar();
+                            _nollaaValinta();
                             _aloitaPuheValitustaTekstista(
                               valittu,
                               viewIndex: viewIndex,
@@ -2185,10 +2270,13 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                         ContextMenuButtonItem(
                           label: 'Kirjanmerkki',
                           onPressed: () {
+                            final valittu = _valittuEpubTeksti.trim().isNotEmpty
+                                ? _valittuEpubTeksti
+                                : _viimeisinEiTyhjaEpubValinta;
                             selectableRegionState.hideToolbar();
-                            _naytaValintaIlmoitus(_valittuEpubTeksti, viewIndex: viewIndex);
+                            _nollaaValinta();
                             _lisaaKirjanmerkki(
-                              valittuTeksti: _valittuEpubTeksti,
+                              valittuTeksti: valittu,
                               viewIndex: viewIndex,
                             );
                           },
@@ -2199,9 +2287,12 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
                         ContextMenuButtonItem(
                           label: 'Metaotsikkoon',
                           onPressed: () {
+                            final valittu = _valittuEpubTeksti.trim().isNotEmpty
+                                ? _valittuEpubTeksti
+                                : _viimeisinEiTyhjaEpubValinta;
                             selectableRegionState.hideToolbar();
-                            _naytaValintaIlmoitus(_valittuEpubTeksti);
-                            _asetaMetaotsikoksi(_valittuEpubTeksti);
+                            _nollaaValinta();
+                            _asetaMetaotsikoksi(valittu);
                           },
                         ),
                       );

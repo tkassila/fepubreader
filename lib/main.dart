@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'dart:io';
 
 import './util/book_storage_service.dart';
+import './util/book_tts_service.dart';
 import './util/permission_helper.dart';
 // Tuodaan kaikki aiemmin luodut komponentit projektistasi
 import './view/list_book_page.dart';
@@ -95,9 +96,21 @@ void main() async {
   bool kirjaLoytyy = viimeisinKirjaPolku != null &&
       await BookStorageService.instance.tiedostoOlemassa(viimeisinKirjaPolku);
 
+  // Jos edellisellä kerralla TTS oli päällä, jäädään kirjahyllyyn odottamaan
+  // käyttäjän kirjavalintaa eikä avata kirjaa automaattisesti käynnistyksessä.
+  bool oliTtsPaalla = false;
+  if (kirjaLoytyy) {
+    final tts1 = await BookTtsService.haeTallennettuTila(viimeisinKirjaPolku);
+    final tts2 = await BookTtsService.haeTallennettuTila(
+      viimeisinKirjaPolku,
+      suffix: 'view2',
+    );
+    oliTtsPaalla = tts1 != null || tts2 != null;
+  }
+
   runApp(Lukusovellus(
     kirjakansioPolku: kirjakansioPolku,
-    automaattiAvausPolku: kirjaLoytyy ? viimeisinKirjaPolku : null,
+    automaattiAvausPolku: (kirjaLoytyy && !oliTtsPaalla) ? viimeisinKirjaPolku : null,
     automaattiAvausSivu: viimeisinSivu,
     automaattiAvausScrollRatio: viimeisinOffset,
     automaattiAvausOliPdf: oliPdf ?? true,

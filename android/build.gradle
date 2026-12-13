@@ -11,6 +11,11 @@ subprojects { subproject ->
         if (subproject.name == 'file_picker') {
             subproject.pluginManager.apply('org.jetbrains.kotlin.android')
         }
+        subproject.androidComponents.finalizeDsl { extension ->
+            if (extension.compileSdk == null || extension.compileSdk < 37) {
+                extension.compileSdk = 37
+            }
+        }
     }
 }
 

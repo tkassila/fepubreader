@@ -66,7 +66,8 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
   }
   final TextEditingController _searchController = TextEditingController();
 
-  // Valintailmoituksen ja lausesäätimen hallinta (5 sekunnin näyttö)
+  // Valintailmoituksen ja lausesäätimen hallinta
+  final ProgressiveTextSelector _progressiveSelector = ProgressiveTextSelector();
   ProgressiveSelectionResult? _progressiveResult;
   String? _valintaIlmoitus;
   Timer? _ilmoitusAjastin;
@@ -74,6 +75,9 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
   int? _viimeisinValittuPdfSivu;
   int? _viimeisinValittuPdfCharStart;
   int? _viimeisinValittuPdfRawLen;
+  int _pdfValintaKorostusSivu = 0;
+  int _pdfValintaKorostusAlku = 0;
+  int _pdfValintaKorostusLoppu = 0;
 
   // Puhepalvelut (TTS) erikseen näkymille 1 ja 2 (kummallakin oma puhekohta, korostus ja keskitys)
   late final BookTtsService _ttsService;
@@ -501,6 +505,85 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     };
   }
 
+  /// Piirtää laajennetun/siirretyn PDF-tekstivalinnan korostuksen rivi kerrallaan
+  /// niin, että maalaus alkaa tarkasti lauseen/sanan alusta ja päättyy sen loppuun.
+  PdfViewerPagePaintCallback _rakennaPdfValintaPaintCallback(int viewIndex) {
+    return (ui.Canvas canvas, Rect pageRect, PdfPage page) {
+      if (_progressiveResult == null ||
+          !_progressiveSelector.hasRangeSelection ||
+          _valinnanNakyma != viewIndex ||
+          _pdfValintaKorostusSivu != page.pageNumber ||
+          _pdfValintaKorostusLoppu <= _pdfValintaKorostusAlku) {
+        return;
+      }
+      final raw = _pdfRawTextCache[page.pageNumber];
+      if (raw == null || raw.charRects.isEmpty) return;
+
+      final int maxIdx = raw.charRects.length;
+      final int s = _pdfValintaKorostusAlku.clamp(0, maxIdx - 1);
+      final int e = _pdfValintaKorostusLoppu.clamp(s + 1, maxIdx);
+
+      // Ryhmitellään merkit riveittäin, jotta monirivinen lause ei maalaa tyhjää tilaa rivin loppuun
+      final List<PdfRect> lineRects = [];
+      double? curLeft;
+      double? curTop;
+      double? curRight;
+      double? curBottom;
+      double? curCenterY;
+      double curLineHeight = 10.0;
+
+      void flushLine() {
+        if (curLeft != null && curTop != null && curRight != null && curBottom != null) {
+          lineRects.add(PdfRect(curLeft!, curTop!, curRight!, curBottom!));
+        }
+        curLeft = null;
+        curTop = null;
+        curRight = null;
+        curBottom = null;
+        curCenterY = null;
+      }
+
+      for (int i = s; i < e; i++) {
+        final r = raw.charRects[i];
+        if (r.isEmpty) continue;
+        final double cy = (r.top + r.bottom) / 2.0;
+        final double h = (r.top - r.bottom).abs().clamp(4.0, 48.0);
+        if (curCenterY == null) {
+          curLeft = r.left;
+          curTop = r.top;
+          curRight = r.right;
+          curBottom = r.bottom;
+          curCenterY = cy;
+          curLineHeight = h;
+        } else if ((cy - curCenterY!).abs() <= (curLineHeight > h ? curLineHeight : h) * 0.65 &&
+            r.left >= (curLeft! - 8.0)) {
+          if (r.left < curLeft!) curLeft = r.left;
+          if (r.top > curTop!) curTop = r.top;
+          if (r.right > curRight!) curRight = r.right;
+          if (r.bottom < curBottom!) curBottom = r.bottom;
+        } else {
+          flushLine();
+          curLeft = r.left;
+          curTop = r.top;
+          curRight = r.right;
+          curBottom = r.bottom;
+          curCenterY = cy;
+          curLineHeight = h;
+        }
+      }
+      flushLine();
+
+      final paint = Paint()..color = Colors.blueAccent.withValues(alpha: 0.28);
+      for (final lr in lineRects) {
+        final rect = lr.toRectInDocument(page: page, pageRect: pageRect);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect.inflate(1.2), const Radius.circular(2.5)),
+          paint,
+        );
+      }
+    };
+  }
+
   /// Hakee PDF-sivun tekstisisällön sekä merkkien koordinaatit suoraan dokumentista
   Future<String> _haePdfSivunTeksti(int sivuNumero, {int viewIndex = 1}) async {
     final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
@@ -745,16 +828,33 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     );
   }
 
-  void _jatkaPuhetta([int viewIndex = 1]) {
+  Future<void> _jatkaPuhetta([int viewIndex = 1]) async {
     _asetaAktiivinenNakyma(viewIndex);
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
-    final int sivu = _ratkaiseTtsSivuPdf(viewIndex);
-    if (tts.currentFullText.trim().isEmpty || tts.currentPageNumber != sivu) {
+    if (tts.currentFullText.trim().isEmpty || tts.currentPageNumber < 1) {
+      final int sivu = _ratkaiseTtsSivuPdf(viewIndex);
       _aloitaPuheNykyiseltaSivulta(viewIndex: viewIndex, pakotaSivu: sivu);
       return;
     }
+
+    final int ttsSivu = tts.currentPageNumber;
+    final int visSivu = viewIndex == 1 ? _nykyinenSivu : _nykyinenSivu2;
+    final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
+    if (ttsSivu != visSivu && ctrl.isReady) {
+      if (mounted) {
+        setState(() {
+          if (viewIndex == 1) {
+            _nykyinenSivu = ttsSivu;
+          } else {
+            _nykyinenSivu2 = ttsSivu;
+          }
+        });
+      }
+      await ctrl.goToPage(pageNumber: ttsSivu);
+    }
+    if (!mounted) return;
     _keskitaPdfTtsSanaan(viewIndex, pakota: true);
-    tts.resume();
+    await tts.resume();
   }
 
   /// Tallentaa PDF-kirjan lukupaikan ja molempien näkymien TTS-puhetilat levylle.
@@ -824,19 +924,14 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
   }
 
   void _kaynnistaValintaAjastin() {
+    // Valintapaneeli pysyy näkyvissä kunnes käyttäjä valitsee toiminnon tai sulkee valinnan.
     _ilmoitusAjastin?.cancel();
-    _ilmoitusAjastin = Timer(const Duration(seconds: 5), () {
-      if (mounted) {
-        setState(() {
-          _valintaIlmoitus = null;
-          _progressiveResult = null;
-        });
-      }
-    });
   }
 
   void _nollaaValinta() {
     _ilmoitusAjastin?.cancel();
+    _progressiveSelector.reset();
+    _tyhjennaNatiiviPdfValintaJaYlavalikko();
     setState(() {
       _valintaIlmoitus = null;
       _progressiveResult = null;
@@ -844,35 +939,163 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
       _viimeisinValittuPdfSivu = null;
       _viimeisinValittuPdfCharStart = null;
       _viimeisinValittuPdfRawLen = null;
+      _pdfValintaKorostusSivu = 0;
+      _pdfValintaKorostusAlku = 0;
+      _pdfValintaKorostusLoppu = 0;
+    });
+    if (_pdfController1.isReady) _pdfController1.invalidate();
+    if (_kaksiNayttoa && _pdfController2.isReady) _pdfController2.invalidate();
+  }
+
+  Future<void> _alustaPdfValintaAlue({
+    required String selectedText,
+    required int pageNumber,
+    required int viewIndex,
+    int? hintOffset,
+  }) async {
+    final rawText = await _haePdfSivunTeksti(pageNumber, viewIndex: viewIndex);
+    if (!mounted || rawText.isEmpty || _viimeisinValittuTeksti != selectedText.trim()) return;
+    final rangeRes = _progressiveSelector.initFromSelection(
+      fullText: rawText,
+      selectedText: selectedText,
+      hintOffset: hintOffset,
+    );
+    if (rangeRes == null || !mounted) return;
+    setState(() {
+      _progressiveResult = rangeRes;
+      _valintaIlmoitus = rangeRes.noticeText;
+      _pdfValintaKorostusSivu = pageNumber;
+      _pdfValintaKorostusAlku = rangeRes.startOffset;
+      _pdfValintaKorostusLoppu = rangeRes.endOffset;
     });
   }
 
-  void _naytaValintaIlmoitus(String teksti, {int? viewIndex}) {
+  void _tyhjennaNatiiviPdfValintaJaYlavalikko() {
+    for (final ctrl in [_pdfController1, if (_kaksiNayttoa) _pdfController2]) {
+      if (!ctrl.isReady) continue;
+      try {
+        if (ctrl.textSelectionDelegate.hasSelectedText) {
+          ctrl.textSelectionDelegate.clearTextSelection();
+        }
+      } catch (_) {}
+    }
+  }
+
+  void _paivitaPdfProgressiveTulos(ProgressiveSelectionResult? result) {
+    if (result == null) return;
+    final int sivu = _viimeisinValittuPdfSivu ??
+        (_valinnanNakyma == 1 ? _nykyinenSivu : _nykyinenSivu2);
+    setState(() {
+      _progressiveResult = result;
+      _viimeisinValittuTeksti = result.selectedText;
+      _valintaIlmoitus = result.noticeText;
+      _pdfValintaKorostusSivu = sivu;
+      _pdfValintaKorostusAlku = result.startOffset;
+      _pdfValintaKorostusLoppu = result.endOffset;
+      _viimeisinValittuPdfCharStart = result.startOffset;
+    });
+    final ctrl = _valinnanNakyma == 1 ? _pdfController1 : _pdfController2;
+    if (ctrl.isReady) ctrl.invalidate();
+  }
+
+  Future<void> _laajennaPdfValintaa() async {
+    if (!_progressiveSelector.hasRangeSelection && _viimeisinValittuTeksti.isNotEmpty) {
+      final int sivu = _viimeisinValittuPdfSivu ??
+          (_valinnanNakyma == 1 ? _nykyinenSivu : _nykyinenSivu2);
+      await _alustaPdfValintaAlue(
+        selectedText: _viimeisinValittuTeksti,
+        pageNumber: sivu,
+        viewIndex: _valinnanNakyma,
+        hintOffset: _viimeisinValittuPdfCharStart,
+      );
+    }
+    _paivitaPdfProgressiveTulos(_progressiveSelector.expandSelection());
+  }
+
+  void _vahennaPdfValintaa() {
+    if (_progressiveSelector.hasRangeSelection) {
+      _paivitaPdfProgressiveTulos(_progressiveSelector.shrinkSelection());
+    }
+  }
+
+  void _siirraPdfValintaaVasemmalle() {
+    if (_progressiveSelector.hasRangeSelection) {
+      _paivitaPdfProgressiveTulos(_progressiveSelector.shiftSelectionLeft());
+    }
+  }
+
+  void _siirraPdfValintaaOikealle() {
+    if (_progressiveSelector.hasRangeSelection) {
+      _paivitaPdfProgressiveTulos(_progressiveSelector.shiftSelectionRight());
+    }
+  }
+
+  Future<void> _vaihdaPdfValintaYksikko(SelectionUnit unit) async {
+    if (!_progressiveSelector.hasRangeSelection && _viimeisinValittuTeksti.isNotEmpty) {
+      final int sivu = _viimeisinValittuPdfSivu ??
+          (_valinnanNakyma == 1 ? _nykyinenSivu : _nykyinenSivu2);
+      await _alustaPdfValintaAlue(
+        selectedText: _viimeisinValittuTeksti,
+        pageNumber: sivu,
+        viewIndex: _valinnanNakyma,
+        hintOffset: _viimeisinValittuPdfCharStart,
+      );
+    }
+    _paivitaPdfProgressiveTulos(_progressiveSelector.setSelectionUnit(unit));
+  }
+
+  void _naytaValintaIlmoitus(String teksti, {int? viewIndex, int? pageNumber, int? hintOffset}) {
     final clean = teksti.trim();
     if (clean.isEmpty) return;
     final int kohde = viewIndex ?? _kohdeNakyma;
+    final int sivu = pageNumber ?? _viimeisinValittuPdfSivu ?? (kohde == 1 ? _nykyinenSivu : _nykyinenSivu2);
     _viimeisinValittuTeksti = clean;
-    final ilmoitus = ProgressiveTextSelector.muodostaIlmoitusteksti(clean);
+
+    ProgressiveSelectionResult? rangeRes;
+    final cachedRaw = _pdfRawTextCache[sivu];
+    if (cachedRaw != null && cachedRaw.fullText.isNotEmpty) {
+      rangeRes = _progressiveSelector.initFromSelection(
+        fullText: cachedRaw.fullText,
+        selectedText: clean,
+        hintOffset: hintOffset ?? _viimeisinValittuPdfCharStart,
+      );
+    }
+
+    final ilmoitus = rangeRes?.noticeText ?? ProgressiveTextSelector.muodostaIlmoitusteksti(clean);
     final sanat = clean.split(RegExp(r'\s+')).where((s) => s.isNotEmpty).length;
     final lauseet = clean.split(RegExp(r'[.!?]+(?:\s+|\n+|$)')).where((l) => l.trim().isNotEmpty).length;
-    final level = lauseet <= 1 ? '1 lause' : '$lauseet lausetta';
+    final level = sanat <= 1 ? '1 sana' : (lauseet <= 1 ? '$sanat sanaa' : '$lauseet lausetta');
 
     setState(() {
       _valinnanNakyma = kohde;
       if (_kaksiNayttoa) _aktiivinenNakyma = kohde;
       _valintaIlmoitus = ilmoitus;
-      _progressiveResult = ProgressiveSelectionResult(
-        selectedText: clean,
-        noticeText: ilmoitus,
-        levelText: level,
-        sentenceCount: lauseet,
-        paragraphCount: 1,
-        wordCount: sanat,
-        canShrink: lauseet > 1,
-        canExpand: true,
-      );
+      _progressiveResult = rangeRes ??
+          ProgressiveSelectionResult(
+            selectedText: clean,
+            noticeText: ilmoitus,
+            levelText: level,
+            sentenceCount: lauseet,
+            paragraphCount: 1,
+            wordCount: sanat,
+            canShrink: sanat > 1,
+            canExpand: true,
+          );
+      if (rangeRes != null) {
+        _pdfValintaKorostusSivu = sivu;
+        _pdfValintaKorostusAlku = rangeRes.startOffset;
+        _pdfValintaKorostusLoppu = rangeRes.endOffset;
+      }
     });
     _kaynnistaValintaAjastin();
+    if (rangeRes == null) {
+      _alustaPdfValintaAlue(
+        selectedText: clean,
+        pageNumber: sivu,
+        viewIndex: kohde,
+        hintOffset: hintOffset ?? _viimeisinValittuPdfCharStart,
+      );
+    }
   }
 
   Future<void> _avaaAanihaku() async {
@@ -2191,30 +2414,37 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
           if (_progressiveResult != null)
             SelectionControlPanel(
               result: _progressiveResult,
-              onExpand: () {
-                _kaynnistaValintaAjastin();
-              },
-              onShrink: () {
-                _kaynnistaValintaAjastin();
-              },
+              onUnitChanged: _vaihdaPdfValintaYksikko,
+              onExpand: _laajennaPdfValintaa,
+              onShrink: _vahennaPdfValintaa,
+              onShiftLeft: _siirraPdfValintaaVasemmalle,
+              onShiftRight: _siirraPdfValintaaOikealle,
               onCopy: () {
-                if (_viimeisinValittuTeksti.isNotEmpty) {
-                  TextActionHelper.kopioiLeikepoydalle(context, _viimeisinValittuTeksti);
+                final sel = _viimeisinValittuTeksti;
+                if (sel.isNotEmpty) {
+                  _nollaaValinta();
+                  TextActionHelper.kopioiLeikepoydalle(context, sel);
                 }
               },
               onWebSearch: () {
-                if (_viimeisinValittuTeksti.isNotEmpty) {
-                  TextActionHelper.avaaVerkkohaku(context, _viimeisinValittuTeksti);
+                final sel = _viimeisinValittuTeksti;
+                if (sel.isNotEmpty) {
+                  _nollaaValinta();
+                  TextActionHelper.avaaVerkkohaku(context, sel);
                 }
               },
               onAiSearch: () {
-                if (_viimeisinValittuTeksti.isNotEmpty) {
-                  TextActionHelper.avaaTekoalyhaku(context, _viimeisinValittuTeksti);
+                final sel = _viimeisinValittuTeksti;
+                if (sel.isNotEmpty) {
+                  _nollaaValinta();
+                  TextActionHelper.avaaTekoalyhaku(context, sel);
                 }
               },
               onTranslate: () {
-                if (_viimeisinValittuTeksti.isNotEmpty) {
-                  TextActionHelper.avaaKaannosTaiSanakirja(context, _viimeisinValittuTeksti);
+                final sel = _viimeisinValittuTeksti;
+                if (sel.isNotEmpty) {
+                  _nollaaValinta();
+                  TextActionHelper.avaaKaannosTaiSanakirja(context, sel);
                 }
               },
               onReadFromHere: () {
@@ -2235,17 +2465,23 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                 }
               },
               onBookmark: () {
-                if (_viimeisinValittuTeksti.isNotEmpty) {
+                final sel = _viimeisinValittuTeksti;
+                final selView = _valinnanNakyma;
+                final selPage = _viimeisinValittuPdfSivu;
+                if (sel.isNotEmpty) {
+                  _nollaaValinta();
                   _lisaaKirjanmerkki(
-                    valittuTeksti: _viimeisinValittuTeksti,
-                    viewIndex: _valinnanNakyma,
-                    pakotaSivu: _viimeisinValittuPdfSivu,
+                    valittuTeksti: sel,
+                    viewIndex: selView,
+                    pakotaSivu: selPage,
                   );
                 }
               },
               onMetaotsikko: () {
-                if (_viimeisinValittuTeksti.isNotEmpty) {
-                  _asetaMetaotsikoksi(_viimeisinValittuTeksti);
+                final sel = _viimeisinValittuTeksti;
+                if (sel.isNotEmpty) {
+                  _nollaaValinta();
+                  _asetaMetaotsikoksi(sel);
                 }
               },
               onDismiss: _nollaaValinta,
@@ -2456,8 +2692,13 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                               },
                             ),
                             onGeneralTap: (context, tapController, details) {
-                              if (details.type == PdfViewerGeneralTapType.tap &&
-                                  details.tapOn != PdfViewerPart.selectedText) {
+                              if (details.type == PdfViewerGeneralTapType.tap) {
+                                if (details.tapOn == PdfViewerPart.selectedText) {
+                                  if (_progressiveResult == null && _viimeisinValittuTeksti.isNotEmpty) {
+                                    _naytaValintaIlmoitus(_viimeisinValittuTeksti, viewIndex: viewIndex);
+                                  }
+                                  return true;
+                                }
                                 _kasittelePdfTekstiViittausNapautus(
                                   tapController,
                                   viewIndex,
@@ -2469,6 +2710,7 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                             pagePaintCallbacks: [
                               textSearcher.pageTextMatchPaintCallback,
                               _pdfHighlightsPaintCallback,
+                              _rakennaPdfValintaPaintCallback(viewIndex),
                               _rakennaTtsWordPaintCallback(viewIndex),
                             ],
                             textSelectionParams: PdfTextSelectionParams(
@@ -2491,107 +2733,88 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                                 }).catchError((_) {});
                               },
                             ),
-                            customizeContextMenuItems: (params, items) {
-                              // Päivitetään Kopioi-valinta näyttämään vahvistusilmoitus
-                              final copyIdx = items.indexWhere((it) => it.type == ContextMenuButtonType.copy);
-                              if (copyIdx != -1) {
-                                final orig = items[copyIdx];
-                                items[copyIdx] = ContextMenuButtonItem(
-                                  type: ContextMenuButtonType.copy,
-                                  label: 'Kopioi',
-                                  onPressed: () async {
-                                    orig.onPressed?.call();
-                                    final text = await params.textSelectionDelegate.getSelectedText();
-                                    if (!mounted) return;
-                                    _naytaValintaIlmoitus(text);
-                                    TextActionHelper.kopioiLeikepoydalle(context, text);
-                                  },
-                                );
-                              } else {
-                                items.insert(
-                                  0,
+                            buildContextMenu: (menuCtx, params) {
+                              if (!params.isTextSelectionEnabled ||
+                                  !params.textSelectionDelegate.hasSelectedText) {
+                                return null;
+                              }
+                              Future<String> haeAjantasainenTeksti() async {
+                                if (_progressiveSelector.hasRangeSelection &&
+                                    _viimeisinValittuTeksti.trim().isNotEmpty) {
+                                  return _viimeisinValittuTeksti;
+                                }
+                                return await params.textSelectionDelegate.getSelectedText();
+                              }
+
+                              final buttonItems = <ContextMenuButtonItem>[
+                                if (params.textSelectionDelegate.isCopyAllowed)
                                   ContextMenuButtonItem(
+                                    type: ContextMenuButtonType.copy,
                                     label: 'Kopioi',
                                     onPressed: () async {
+                                      final text = await haeAjantasainenTeksti();
                                       params.dismissContextMenu();
-                                      final text = await params.textSelectionDelegate.getSelectedText();
                                       if (!mounted) return;
-                                      _naytaValintaIlmoitus(text);
+                                      _nollaaValinta();
                                       TextActionHelper.kopioiLeikepoydalle(context, text);
                                     },
                                   ),
-                                );
-                              }
-
-                              // Lisätään Verkkohaku
-                              items.add(
                                 ContextMenuButtonItem(
                                   label: 'Verkkohaku',
                                   onPressed: () async {
+                                    final text = await haeAjantasainenTeksti();
                                     params.dismissContextMenu();
-                                    final text = await params.textSelectionDelegate.getSelectedText();
                                     if (!mounted) return;
-                                    _naytaValintaIlmoitus(text);
+                                    _nollaaValinta();
                                     TextActionHelper.avaaVerkkohaku(context, text);
                                   },
                                 ),
-                              );
-
-                              // Lisätään Tekoälyhaku
-                              items.add(
                                 ContextMenuButtonItem(
                                   label: 'Tekoälyhaku',
                                   onPressed: () async {
+                                    final text = await haeAjantasainenTeksti();
                                     params.dismissContextMenu();
-                                    final text = await params.textSelectionDelegate.getSelectedText();
                                     if (!mounted) return;
-                                    _naytaValintaIlmoitus(text);
+                                    _nollaaValinta();
                                     TextActionHelper.avaaTekoalyhaku(context, text);
                                   },
                                 ),
-                              );
-
-                              // Lisätään Käännä / Sanakirja
-                              items.add(
                                 ContextMenuButtonItem(
                                   label: 'Käännä / Sanakirja',
                                   onPressed: () async {
+                                    final text = await haeAjantasainenTeksti();
                                     params.dismissContextMenu();
-                                    final text = await params.textSelectionDelegate.getSelectedText();
                                     if (!mounted) return;
-                                    _naytaValintaIlmoitus(text);
+                                    _nollaaValinta();
                                     TextActionHelper.avaaKaannosTaiSanakirja(context, text);
                                   },
                                 ),
-                              );
-
-                              // Lisätään Lue tästä (TTS)
-                              items.add(
                                 ContextMenuButtonItem(
                                   label: 'Lue tästä (TTS)',
                                   onPressed: () async {
-                                    // Luetaan valinnan tarkka sivunumero ja merkkioffset ENNEN
-                                    // context-menun sulkemista, jotta uuden sivun yläosassa
-                                    // maalattu teksti alkaa aina juuri maalatulta sivulta.
                                     final ranges = await params.textSelectionDelegate.getSelectedTextRanges();
-                                    final text = await params.textSelectionDelegate.getSelectedText();
+                                    final text = await haeAjantasainenTeksti();
+                                    final bool hasRange = _progressiveSelector.hasRangeSelection;
+                                    final int? selectedPage = hasRange && _viimeisinValittuPdfSivu != null
+                                        ? _viimeisinValittuPdfSivu
+                                        : (ranges.isNotEmpty
+                                            ? ranges.first.pageNumber
+                                            : (params.a?.page.pageNumber ??
+                                                params.b?.page.pageNumber ??
+                                                _viimeisinValittuPdfSivu));
+                                    final int? selectedCharStart = hasRange && _viimeisinValittuPdfCharStart != null
+                                        ? _viimeisinValittuPdfCharStart
+                                        : (ranges.isNotEmpty
+                                            ? ranges.first.start
+                                            : (params.a?.index ?? _viimeisinValittuPdfCharStart));
+                                    final int? selectedRawLen = hasRange && _viimeisinValittuPdfRawLen != null
+                                        ? _viimeisinValittuPdfRawLen
+                                        : (ranges.isNotEmpty
+                                            ? ranges.first.pageText.fullText.length
+                                            : (params.a?.page.fullText.length ??
+                                                _viimeisinValittuPdfRawLen));
                                     params.dismissContextMenu();
-                                    try {
-                                      await params.textSelectionDelegate.clearTextSelection();
-                                    } catch (_) {}
                                     if (!mounted) return;
-                                    final int? selectedPage = ranges.isNotEmpty
-                                        ? ranges.first.pageNumber
-                                        : (params.a?.page.pageNumber ??
-                                            params.b?.page.pageNumber ??
-                                            _viimeisinValittuPdfSivu);
-                                    final int? selectedCharStart = ranges.isNotEmpty
-                                        ? ranges.first.start
-                                        : (params.a?.index ?? _viimeisinValittuPdfCharStart);
-                                    final int? selectedRawLen = ranges.isNotEmpty
-                                        ? ranges.first.pageText.fullText.length
-                                        : (params.a?.page.fullText.length ??
-                                            _viimeisinValittuPdfRawLen);
                                     _nollaaValinta();
                                     await _aloitaPuheValitustaTekstista(
                                       text,
@@ -2602,21 +2825,20 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                                     );
                                   },
                                 ),
-                              );
-
-                              // Lisätään Kirjanmerkki
-                              items.add(
                                 ContextMenuButtonItem(
                                   label: 'Kirjanmerkki',
                                   onPressed: () async {
                                     final ranges = await params.textSelectionDelegate.getSelectedTextRanges();
-                                    final text = await params.textSelectionDelegate.getSelectedText();
+                                    final text = await haeAjantasainenTeksti();
+                                    final int? selectedPage = (_progressiveSelector.hasRangeSelection &&
+                                            _viimeisinValittuPdfSivu != null)
+                                        ? _viimeisinValittuPdfSivu
+                                        : (ranges.isNotEmpty
+                                            ? ranges.first.pageNumber
+                                            : (params.a?.page.pageNumber ?? params.b?.page.pageNumber));
                                     params.dismissContextMenu();
                                     if (!mounted) return;
-                                    final int? selectedPage = ranges.isNotEmpty
-                                        ? ranges.first.pageNumber
-                                        : (params.a?.page.pageNumber ?? params.b?.page.pageNumber);
-                                    _naytaValintaIlmoitus(text, viewIndex: viewIndex);
+                                    _nollaaValinta();
                                     _lisaaKirjanmerkki(
                                       valittuTeksti: text,
                                       viewIndex: viewIndex,
@@ -2624,19 +2846,59 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                                     );
                                   },
                                 ),
-                              );
-
-                              // Lisätään Metaotsikkoon
-                              items.add(
                                 ContextMenuButtonItem(
                                   label: 'Metaotsikkoon',
                                   onPressed: () async {
+                                    final text = await haeAjantasainenTeksti();
                                     params.dismissContextMenu();
-                                    final text = await params.textSelectionDelegate.getSelectedText();
                                     if (!mounted) return;
-                                    _naytaValintaIlmoitus(text);
+                                    _nollaaValinta();
                                     _asetaMetaotsikoksi(text);
                                   },
+                                ),
+                              ];
+
+                              // Kun valittua sanaa painetaan uudelleen (anchorB == null),
+                              // lasketaan ankkurit maalatun sanan ylä- ja alareunasta alkuperäisen
+                              // valinnan tapaan, jotta valkoinen valikko ei siirry sanan päälle.
+                              Offset primaryAnchor = params.anchorA;
+                              Offset? secondaryAnchor = params.anchorB;
+                              if (secondaryAnchor == null) {
+                                final aAnchor = params.a;
+                                final bAnchor = params.b ?? aAnchor;
+                                if (aAnchor != null && bAnchor != null && controller.isReady) {
+                                  final Rect vis = controller.visibleRect;
+                                  final Size? boxSize = menuCtx.size;
+                                  if (vis.width > 0 && boxSize != null && boxSize.width > 0) {
+                                    final double scale = boxSize.width / vis.width;
+                                    final Rect rA = aAnchor.rect;
+                                    final Rect rB = bAnchor.rect;
+                                    primaryAnchor = Offset(
+                                      ((rA.left - vis.left) * scale).clamp(16.0, boxSize.width - 16.0),
+                                      ((rA.top - vis.top) * scale).clamp(16.0, boxSize.height - 40.0),
+                                    );
+                                    secondaryAnchor = Offset(
+                                      ((rB.left - vis.left) * scale).clamp(16.0, boxSize.width - 16.0),
+                                      ((rB.bottom - vis.top) * scale).clamp(24.0, boxSize.height - 16.0),
+                                    );
+                                  } else {
+                                    primaryAnchor = Offset(params.anchorA.dx, params.anchorA.dy - 22);
+                                    secondaryAnchor = Offset(params.anchorA.dx, params.anchorA.dy + 22);
+                                  }
+                                } else {
+                                  primaryAnchor = Offset(params.anchorA.dx, params.anchorA.dy - 22);
+                                  secondaryAnchor = Offset(params.anchorA.dx, params.anchorA.dy + 22);
+                                }
+                              }
+
+                              return Align(
+                                alignment: Alignment.topLeft,
+                                child: AdaptiveTextSelectionToolbar.buttonItems(
+                                  anchors: TextSelectionToolbarAnchors(
+                                    primaryAnchor: primaryAnchor,
+                                    secondaryAnchor: secondaryAnchor,
+                                  ),
+                                  buttonItems: buttonItems,
                                 ),
                               );
                             },
