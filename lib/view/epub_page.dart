@@ -242,21 +242,25 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
           if (nextSc != null && nextSc.hasClients) {
             nextSc.jumpTo(0);
           }
+          final bool nayttoPaalla =
+              WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
           if (pageCtrl.hasClients) {
-            pageCtrl.animateToPage(
-              seuraavaSivu - 1,
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeInOut,
-            );
-          }
-          Future.delayed(const Duration(milliseconds: 350), () {
-            if (mounted) {
-              _aloitaPuheNykyiseltaSivulta(
-                viewIndex: viewIndex,
-                pakotaSivu: seuraavaSivu,
+            if (nayttoPaalla) {
+              pageCtrl.animateToPage(
+                seuraavaSivu - 1,
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeInOut,
               );
+            } else {
+              pageCtrl.jumpToPage(seuraavaSivu - 1);
             }
-          });
+          }
+          // Aloitetaan seuraavan luvun puhe heti odottamatta animaatiota,
+          // jotta TTS jatkaa keskeytyksettä myös näytön ollessa sammutettuna.
+          _aloitaPuheNykyiseltaSivulta(
+            viewIndex: viewIndex,
+            pakotaSivu: seuraavaSivu,
+          );
         }
       },
       onError: (viesti) {
@@ -346,6 +350,18 @@ class _EpubLukuruutuState extends State<EpubLukuruutu> with WidgetsBindingObserv
       BookTtsService.nollaaAaniValimuisti();
       _ttsService.nollaaPuuttuvatKieliIlmoitukset();
       _ttsService2.nollaaPuuttuvatKieliIlmoitukset();
+      for (final viewIdx in [1, if (_kaksiNayttoa) 2]) {
+        final tts = viewIdx == 1 ? _ttsService : _ttsService2;
+        if (tts.isSpeechActive &&
+            tts.currentPageNumber >= 1 &&
+            tts.currentPageNumber <= _kappaleet.length) {
+          final pageCtrl = viewIdx == 1 ? _sivuOhjain : _sivuOhjain2;
+          if (pageCtrl.hasClients && pageCtrl.page?.round() != tts.currentPageNumber - 1) {
+            pageCtrl.jumpToPage(tts.currentPageNumber - 1);
+          }
+          _vieritaTtsSanaKeskelle(viewIdx, fallbackRatio: tts.currentProgressRatio, pakota: true);
+        }
+      }
     }
   }
 

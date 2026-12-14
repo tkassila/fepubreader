@@ -884,6 +884,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
   // Asetukset ja ylläpito -dialogi
   void _avaaAsetukset() {
     BookTtsService.haePuhenopeus();
+    BookTtsService.haePidetaankoNayttoPaalla();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1090,9 +1091,29 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                 ),
               ),
               const SizedBox(height: 12),
-              // 2) Puhenopeuden säätöliukujana (vaikuttaa heti seuraavaan TTS-puheeseen)
+              // 2) Puhenopeuden säätöliukujana, näytönpito ja yhtenäiset TTS-asetukset
               BookTtsService.rakennaPuhenopeusSaadin(),
-              const SizedBox(height: 12),
+              const SizedBox(height: 6),
+              BookTtsService.rakennaNaytonPitoKytkin(),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.record_voice_over, size: 18),
+                  label: const Text('Puheasetukset, kieli ja ääni (TTS)...'),
+                  onPressed: () async {
+                    final current = await BookTtsService.haeOletusTtsKieli();
+                    if (!ctx.mounted) return;
+                    final valittu = await BookTtsService.avaaKielivalitsin(
+                      ctx,
+                      nykyinenKoodi: current,
+                    );
+                    if (valittu != null) {
+                      await BookTtsService.asetaOletusTtsKieli(valittu);
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(height: 8),
               // Toiminto 1: Metatietojen ja kansikuvien haku /Books-kirjoista
               Container(
                 padding: const EdgeInsets.all(12),

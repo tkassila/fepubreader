@@ -775,5 +775,13 @@ Next paragraph continues normally.''';
       expect(dialogResult, equals('fi-fi-x-fib-network'));
       expect(await BookTtsService.haeSuosikkiAani('fi-FI'), equals('fi-fi-x-fib-network'));
     });
+
+    test('asetaPidetaankoNayttoPaalla tallentaa ja palauttaa näytönpitoasetuksen', () async {
+      await BookTtsService.asetaPidetaankoNayttoPaalla(false);
+      expect(BookTtsService.keepScreenOnNotifier.value, isFalse);
+
+      await BookTtsService.asetaPidetaankoNayttoPaalla(true);
+      expect(BookTtsService.keepScreenOnNotifier.value, isTrue);
+    });
   });
 }

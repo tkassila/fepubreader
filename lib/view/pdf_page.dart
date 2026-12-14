@@ -291,7 +291,10 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     }
     if (mounted) setState(() {});
 
-    // Siirrytään uuden sivun alkuun / ensimmäisen sanan kohdalle SÄILYTTÄEN nykyinen zoom
+    // Siirrytään uuden sivun alkuun / ensimmäisen sanan kohdalle SÄILYTTÄEN nykyinen zoom.
+    // Näytön ollessa sammutettuna ei odoteta vsync-animaatiota, jotta puhe jatkuu heti.
+    final bool nayttoPaalla =
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     final pageLayouts = ctrl.layout.pageLayouts;
     if (nextPage >= 1 && nextPage <= pageLayouts.length) {
       final pageLayout = pageLayouts[nextPage - 1];
@@ -326,9 +329,16 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
         }
       }
       final targetMatrix = ctrl.calcMatrixFor(kohde, zoom: savedZoom);
-      await ctrl.goTo(targetMatrix, duration: const Duration(milliseconds: 280));
+      if (nayttoPaalla) {
+        unawaited(ctrl.goTo(targetMatrix, duration: const Duration(milliseconds: 280)));
+      } else {
+        unawaited(ctrl.goTo(targetMatrix, duration: Duration.zero));
+      }
     } else {
-      await ctrl.goToPage(pageNumber: nextPage);
+      unawaited(ctrl.goToPage(
+        pageNumber: nextPage,
+        duration: nayttoPaalla ? const Duration(milliseconds: 200) : Duration.zero,
+      ));
     }
 
     if (!mounted) return;
@@ -898,6 +908,17 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
       BookTtsService.nollaaAaniValimuisti();
       _ttsService.nollaaPuuttuvatKieliIlmoitukset();
       _ttsService2.nollaaPuuttuvatKieliIlmoitukset();
+      for (final viewIdx in [1, if (_kaksiNayttoa) 2]) {
+        final tts = viewIdx == 1 ? _ttsService : _ttsService2;
+        final ctrl = viewIdx == 1 ? _pdfController1 : _pdfController2;
+        if (tts.isSpeechActive && tts.currentPageNumber >= 1 && ctrl.isReady) {
+          final visPage = viewIdx == 1 ? _nykyinenSivu : _nykyinenSivu2;
+          if (visPage != tts.currentPageNumber) {
+            ctrl.goToPage(pageNumber: tts.currentPageNumber, duration: Duration.zero);
+          }
+          _keskitaPdfTtsSanaan(viewIdx, pakota: true);
+        }
+      }
     }
   }
 

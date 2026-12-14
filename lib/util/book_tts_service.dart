@@ -9,6 +9,7 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'book_storage_service.dart';
+import 'screen_wake_helper.dart';
 import 'text_encoding_helper.dart';
 
 enum BookTtsState { idle, playing, paused }
@@ -118,6 +119,12 @@ class BookTtsService {
   static const String _speechRatePrefKey = 'tts_speech_rate_global';
   static final ValueNotifier<double> speechRateNotifier = ValueNotifier<double>(0.5);
   static bool _speechRateLoaded = false;
+
+  /// Pidä näyttö päällä TTS-puheen aikana (estää automaattisen näytönsammutuksen).
+  static const String _keepScreenOnPrefKey = 'tts_keep_screen_on';
+  static final ValueNotifier<bool> keepScreenOnNotifier = ValueNotifier<bool>(true);
+  static bool _keepScreenOnLoaded = false;
+  static bool _screenWakeActive = false;
 
   late final Future<void> _initFuture;
   bool _isInitialized = false;
@@ -259,7 +266,39 @@ class BookTtsService {
     } catch (_) {}
   }
 
+  static Future<void> haePidetaankoNayttoPaalla() async {
+    if (_keepScreenOnLoaded) return;
+    _keepScreenOnLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      keepScreenOnNotifier.value = prefs.getBool(_keepScreenOnPrefKey) ?? true;
+    } catch (_) {}
+  }
+
+  static Future<void> asetaPidetaankoNayttoPaalla(bool paalla) async {
+    _keepScreenOnLoaded = true;
+    keepScreenOnNotifier.value = paalla;
+    _paivitaNaytonPito();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_keepScreenOnPrefKey, paalla);
+    } catch (_) {}
+  }
+
+  static void _paivitaNaytonPito() {
+    final active = _activeInstance;
+    final bool shouldKeepOn = keepScreenOnNotifier.value &&
+        active != null &&
+        !active._isDisposed &&
+        active.state == BookTtsState.playing;
+    if (shouldKeepOn != _screenWakeActive) {
+      _screenWakeActive = shouldKeepOn;
+      ScreenWakeHelper.asetaNayttoPaalle(shouldKeepOn);
+    }
+  }
+
   void _paivitaMediaSession() {
+    _paivitaNaytonPito();
     if (!Platform.isAndroid || _isDisposed) return;
     final stateName = state == BookTtsState.playing
         ? 'playing'
@@ -1285,6 +1324,52 @@ class BookTtsService {
     return null;
   }
 
+  /// Rakentaa uudelleenkäytettävän "Pidä näyttö päällä puheen aikana" -kytkimen.
+  static Widget rakennaNaytonPitoKytkin() {
+    if (!_keepScreenOnLoaded) {
+      haePidetaankoNayttoPaalla();
+    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: keepScreenOnNotifier,
+      builder: (context, keepOn, _) => SwitchListTile.adaptive(
+        dense: true,
+        secondary: Icon(
+          keepOn ? Icons.screen_lock_portrait : Icons.phonelink_lock,
+          color: keepOn ? Colors.blueAccent : Colors.blueGrey,
+          size: 20,
+        ),
+        title: const Text(
+          'Pidä näyttö päällä puheen aikana',
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+        subtitle: Text(
+          keepOn
+              ? 'Estää näytön sammumisen ääneenluvun aikana'
+              : 'Sallii näytön sammumisen (taustaluku jatkaa seuraavalle sivulle)',
+          style: const TextStyle(fontSize: 11),
+        ),
+        value: keepOn,
+        onChanged: (val) => asetaPidetaankoNayttoPaalla(val),
+      ),
+    );
+  }
+
+  static Future<String> haeOletusTtsKieli() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString('tts_default_language_global') ?? 'auto';
+    } catch (_) {
+      return 'auto';
+    }
+  }
+
+  static Future<void> asetaOletusTtsKieli(String code) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('tts_default_language_global', code);
+    } catch (_) {}
+  }
+
   /// Rakennetaan uudelleenkäytettävä puhenopeuden säätöliukujana-widget (asetuksiin ja pikavalikkoon).
   static Widget rakennaPuhenopeusSaadin() {
     if (!_speechRateLoaded) {
@@ -1634,6 +1719,7 @@ class BookTtsService {
     BookTtsService? ttsInstance,
   }) async {
     await haePuhenopeus();
+    await haePidetaankoNayttoPaalla();
     Map<String, bool> asennetut = await tarkistaAsennetutKielet(pakotaPaivitys: true);
     final Map<String, String?> suosikkiAanet = {};
     for (final k in tuetutTtsKielet) {
@@ -1713,6 +1799,7 @@ class BookTtsService {
                         padding: const EdgeInsets.fromLTRB(16.0, 2.0, 16.0, 8.0),
                         child: _rakennaUniajastinValitsin(ttsInstance),
                       ),
+                    rakennaNaytonPitoKytkin(),
                     const Divider(height: 1),
                     Flexible(
                       child: ListView.builder(
@@ -2757,6 +2844,7 @@ class BookTtsService {
     speechRateNotifier.removeListener(_onGlobalSpeechRateChanged);
     if (identical(_activeInstance, this)) {
       _activeInstance = null;
+      _paivitaNaytonPito();
       if (Platform.isAndroid) {
         try {
           _ttsMediaChannel
