@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -731,6 +732,48 @@ Next paragraph continues normally.''';
       // targetY rajautuu vähintään 4080 + 350 = 4430 -> sivun 4 (Copyright) alaosa ei vedä takaisin ruudulle!
       expect(res.targetY, equals(4430.0));
       expect(res.shouldMove, isFalse);
+    });
+
+    testWidgets('avaaAanivalitsin listaa kielen äänet ja tallentaa käyttäjän valinnan', (tester) async {
+      final mockVoices = [
+        {'name': 'fi-fi-x-fia-local', 'locale': 'fi-FI', 'network_required': '0'},
+        {'name': 'fi-fi-x-fib-network', 'locale': 'fi-FI', 'network_required': '1'},
+      ];
+      String? dialogResult;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  dialogResult = await BookTtsService.avaaAanivalitsin(
+                    ctx,
+                    kieliKoodi: 'fi-FI',
+                    kieliNimi: 'Suomi',
+                    voicesOverride: mockVoices,
+                  );
+                },
+                child: const Text('Avaa äänet'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Avaa äänet'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Valitse ääni (Suomi)'), findsOneWidget);
+      expect(find.text('Automaattinen (suosii offline-ääntä)'), findsOneWidget);
+      expect(find.text('Ääni 1 (fi-FI)'), findsOneWidget);
+      expect(find.text('Ääni 2 (fi-FI)'), findsOneWidget);
+
+      await tester.tap(find.text('Ääni 2 (fi-FI)'));
+      await tester.pumpAndSettle();
+
+      expect(dialogResult, equals('fi-fi-x-fib-network'));
+      expect(await BookTtsService.haeSuosikkiAani('fi-FI'), equals('fi-fi-x-fib-network'));
     });
   });
 }

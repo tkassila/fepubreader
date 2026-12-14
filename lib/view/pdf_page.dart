@@ -1813,23 +1813,37 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
     return out;
   }
 
+  Future<List<PdfOutlineNode>> _lataaPdfOutline({bool pakota = false}) async {
+    if (!pakota && _pdfOutline != null && _pdfOutline!.isNotEmpty) {
+      return _pdfOutline!;
+    }
+    final candidates = [
+      if (_pdfController1.isReady) _pdfController1,
+      if (_kaksiNayttoa && _pdfController2.isReady) _pdfController2,
+    ];
+    for (final ctrl in candidates) {
+      try {
+        final loaded = await ctrl.useDocument<List<PdfOutlineNode>>(
+          (doc) => doc.loadOutline(),
+        );
+        if (loaded != null && loaded.isNotEmpty) {
+          _pdfOutline = loaded;
+          return loaded;
+        }
+      } catch (_) {}
+    }
+    return const [];
+  }
+
   /// Avaa PDF-sisällysluettelon (Outline) ja pikahypyn sivunumerolla + arvioidun lukuajan.
   Future<void> _avaaPdfSisallysluettelo(int oletusKohdeNakyma) async {
     int kohdeNakyma = _kaksiNayttoa ? oletusKohdeNakyma : 1;
 
-    List<PdfOutlineNode> outline = _pdfOutline ?? [];
-    if (_pdfOutline == null && _pdfController1.isReady) {
-      try {
-        final loaded = await _pdfController1.useDocument<List<PdfOutlineNode>>(
-          (doc) => doc.loadOutline(),
-        );
-        outline = loaded ?? [];
-        _pdfOutline = outline;
-      } catch (_) {}
-    }
+    final List<PdfOutlineNode> outline = await _lataaPdfOutline();
     if (!mounted) return;
 
-    final flatOutline = _litistaOutline(outline);
+    List<({PdfOutlineNode node, int depth})> flatOutline = _litistaOutline(outline);
+    bool lataaOutlineUudelleen = false;
     final pageJumpCtrl = TextEditingController();
     PdfDocument? pdfDoc;
     if (_pdfController1.isReady) {
@@ -1986,12 +2000,39 @@ class _PdfLukuruutuState extends State<PdfLukuruutu> with WidgetsBindingObserver
                   ),
                   const Divider(height: 1),
                   if (flatOutline.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(20),
-                      child: Text(
-                        'Tässä PDF-tiedostossa ei ole upotettua sisällysluettelopuuta. Voit käyttää yllä olevaa sivuhyppyä tai napauttaa kirjan omaa sisällysluettelo- tai indeksisivua.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12.5, color: Colors.blueGrey),
+                    Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            'Tässä PDF-tiedostossa ei ole upotettua sisällysluettelopuuta. Voit käyttää yllä olevaa sivuhyppyä tai napauttaa kirjan omaa sisällysluettelo- tai indeksisivua.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 12.5, color: Colors.blueGrey),
+                          ),
+                          const SizedBox(height: 12),
+                          ElevatedButton.icon(
+                            onPressed: lataaOutlineUudelleen
+                                ? null
+                                : () async {
+                                    setSheetState(() => lataaOutlineUudelleen = true);
+                                    final reloaded = await _lataaPdfOutline(pakota: true);
+                                    if (!ctx.mounted) return;
+                                    setSheetState(() {
+                                      lataaOutlineUudelleen = false;
+                                      flatOutline = _litistaOutline(reloaded);
+                                    });
+                                  },
+                            icon: lataaOutlineUudelleen
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.refresh, size: 18),
+                            label: const Text('Yritä ladata sisällysluettelo uudelleen'),
+                          ),
+                        ],
                       ),
                     )
                   else

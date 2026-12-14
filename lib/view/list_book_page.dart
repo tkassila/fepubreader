@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 // Tuodaan aiemmin luodut palveluluokat ja lukunäkymät
 import '../data/indexed_book_scanner.dart';
+import '../util/app_locale_service.dart';
 import '../util/backup_service.dart';
 import '../util/book_import_service.dart';
 import '../util/book_search_service.dart';
@@ -790,62 +791,92 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
   void _naytaKayttoohje() {
     showDialog<void>(
       context: context,
-      builder: (dlgCtx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.help_outline, color: Colors.blueAccent),
-            SizedBox(width: 8),
-            Text('fepubreader – Käyttöohje', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-          ],
-        ),
-        content: const SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('Kirjahylly ja tuonti', style: TextStyle(fontWeight: FontWeight.bold)),
-              SizedBox(height: 4),
-              Text(
-                '• Napauta kirjaa lukeaksesi, pidä pohjassa tai paina kynää muokataksesi tietoja.\n'
-                '• Tuo kirjoja (+): .pdf, .epub, .mobi ja .prc.\n'
-                '• /Books/calibre_metadata.json toimii ensisijaisena metatietolähteenä; käsin tuodut kirjat lukevat omat sisäiset metatietonsa.',
-                style: TextStyle(fontSize: 12.5, height: 1.35),
+      builder: (dlgCtx) => ValueListenableBuilder<String>(
+        valueListenable: AppLocaleService.effectiveLangNotifier,
+        builder: (context, activeLang, _) {
+          final sections = [
+            ('helpSec1Title', 'helpSec1Body'),
+            ('helpSec2Title', 'helpSec2Body'),
+            ('helpSec3Title', 'helpSec3Body'),
+            ('helpSec4Title', 'helpSec4Body'),
+            ('helpSec5Title', 'helpSec5Body'),
+            ('helpSec6Title', 'helpSec6Body'),
+          ];
+          return AlertDialog(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.help_outline, color: Colors.blueAccent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        AppLocaleService.t('helpTitle', activeLang),
+                        style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: AppLocaleService.selectedCode,
+                  isDense: true,
+                  decoration: InputDecoration(
+                    labelText: AppLocaleService.t('langLabel', activeLang),
+                    prefixIcon: const Icon(Icons.language, size: 18),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  items: [
+                    DropdownMenuItem<String>(
+                      value: 'auto',
+                      child: Text(AppLocaleService.valikonKielinimi('auto', activeLang)),
+                    ),
+                    ...AppLocaleService.supportedLanguages.map(
+                      (code) => DropdownMenuItem<String>(
+                        value: code,
+                        child: Text(AppLocaleService.valikonKielinimi(code, activeLang)),
+                      ),
+                    ),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) {
+                      AppLocaleService.asetaKieli(val);
+                    }
+                  },
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int i = 0; i < sections.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 10),
+                    Text(
+                      AppLocaleService.t(sections[i].$1, activeLang),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      AppLocaleService.t(sections[i].$2, activeLang),
+                      style: const TextStyle(fontSize: 12.5, height: 1.35),
+                    ),
+                  ],
+                ],
               ),
-              SizedBox(height: 10),
-              Text('Haku', style: TextStyle(fontWeight: FontWeight.bold)),
-              SizedBox(height: 4),
-              Text(
-                '• Suurennuslasista avautuu moniehdollinen metatietohaku.\n'
-                '• Lyhyt painallus tulosrivillä näyttää metatiedot, pitkä painallus avaa kirjan.\n'
-                '• Rivin oikeassa reunassa ovat muokkaus- ja poistoikonit.',
-                style: TextStyle(fontSize: 12.5, height: 1.35),
-              ),
-              SizedBox(height: 10),
-              Text('Lukeminen ja 2 näkymää', style: TextStyle(fontWeight: FontWeight.bold)),
-              SizedBox(height: 4),
-              Text(
-                '• "2 s" jakaa näytön kahteen itsenäiseen näkymään (N1 / N2).\n'
-                '• "±"-ikoni kytkee koko näytön tilan (piilottaa ylävalikon ja TTS-palkin).\n'
-                '• Sisällysluettelossa on 6 sivun pienoiskuvanäkymä ja sivusliderin vieressä 10 lähtökohdan historia.',
-                style: TextStyle(fontSize: 12.5, height: 1.35),
-              ),
-              SizedBox(height: 10),
-              Text('Ääneenluku (TTS) ja tekstivalinnat', style: TextStyle(fontWeight: FontWeight.bold)),
-              SizedBox(height: 4),
-              Text(
-                '• Pidä TTS-ikonia pohjassa tai paina TTS-palkin keltaista ikonia vaihtaaksesi kielen, puhenopeuden tai uniajastimen.\n'
-                '• Maalatusta tekstistä voit valita Lue tästä (TTS), Google Kääntäjä, Sanakirja.org, Tekoälyhaku tai Kirjanmerkki.',
-                style: TextStyle(fontSize: 12.5, height: 1.35),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dlgCtx),
+                child: Text(AppLocaleService.t('close', activeLang)),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dlgCtx),
-            child: const Text('Sulje'),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -859,37 +890,72 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.settings, color: Colors.blueAccent),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'Asetukset ja ylläpito',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.help_outline, color: Colors.blueAccent),
-                    tooltip: 'Käyttöohje',
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _naytaKayttoohje();
+      builder: (ctx) => ValueListenableBuilder<String>(
+        valueListenable: AppLocaleService.effectiveLangNotifier,
+        builder: (context, activeLang, _) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.settings, color: Colors.blueAccent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        AppLocaleService.t('settingsTitle', activeLang),
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.help_outline, color: Colors.blueAccent),
+                      tooltip: AppLocaleService.t('helpTooltip', activeLang),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _naytaKayttoohje();
+                      },
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      tooltip: AppLocaleService.t('close', activeLang),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+                const Divider(),
+                // Sovelluksen kielen valinta (Automaattinen / fi / en / de / fr / sv / es)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10.0),
+                  child: DropdownButtonFormField<String>(
+                    initialValue: AppLocaleService.selectedCode,
+                    decoration: InputDecoration(
+                      labelText: AppLocaleService.t('langLabel', activeLang),
+                      prefixIcon: const Icon(Icons.language, color: Colors.blueAccent),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    items: [
+                      DropdownMenuItem<String>(
+                        value: 'auto',
+                        child: Text(AppLocaleService.valikonKielinimi('auto', activeLang)),
+                      ),
+                      ...AppLocaleService.supportedLanguages.map(
+                        (code) => DropdownMenuItem<String>(
+                          value: code,
+                          child: Text(AppLocaleService.valikonKielinimi(code, activeLang)),
+                        ),
+                      ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        AppLocaleService.asetaKieli(val);
+                      }
                     },
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                ],
-              ),
-              const Divider(),
+                ),
               // Hakemistotiedot ja hybriditallennustila (SAF / Suoraluku)
               Container(
                 width: double.infinity,
@@ -1220,6 +1286,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -1764,9 +1831,11 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         : null;
     final muutKirjat = viimeisin != null ? suodatetutKirjat.skip(1).toList() : suodatetutKirjat;
 
-    return Scaffold(
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocaleService.effectiveLangNotifier,
+      builder: (context, activeLang, _) => Scaffold(
       appBar: AppBar(
-        title: const Text('Kirjahylly'),
+        title: Text(AppLocaleService.t('bookshelfTitle', activeLang)),
         backgroundColor: Colors.blueAccent,
         bottom: _skannaaTaustalla
             ? const PreferredSize(
@@ -1780,7 +1849,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         actions: [
           IconButton(
             icon: const Icon(Icons.search, color: Colors.black),
-            tooltip: 'Hae kirjoista metatiedoilla',
+            tooltip: AppLocaleService.t('searchTooltip', activeLang),
             onPressed: _avaaHakusivu,
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
@@ -1803,7 +1872,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           if (_skippedBooks.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.history, color: Colors.black),
-              tooltip: 'Ohitetut tiedostot',
+              tooltip: AppLocaleService.t('skippedTooltip', activeLang),
               onPressed: _naytaSkippedBooksSivu,
               style: IconButton.styleFrom(
                 backgroundColor: Colors.white10,
@@ -1813,7 +1882,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           const SizedBox(width: 4),
           IconButton(
             icon: const Icon(Icons.add, color: Colors.black),
-            tooltip: 'Tuo kirjoja (.pdf / .epub)',
+            tooltip: AppLocaleService.t('importTooltip', activeLang),
             onPressed: _lisaaUusiaKirjoja,
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
@@ -1823,7 +1892,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           const SizedBox(width: 4),
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.black),
-            tooltip: 'Päivitä kirjahylly',
+            tooltip: AppLocaleService.t('refreshTooltip', activeLang),
             onPressed: () => _kaynnistaAutomaattinenLataus(),
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
@@ -1832,8 +1901,18 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           ),
           const SizedBox(width: 4),
           IconButton(
+            icon: const Icon(Icons.help_outline, color: Colors.black),
+            tooltip: AppLocaleService.t('helpTooltip', activeLang),
+            onPressed: _naytaKayttoohje,
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.white10,
+              shape: const CircleBorder(),
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
             icon: const Icon(Icons.settings, color: Colors.black),
-            tooltip: 'Asetukset ja ylläpito',
+            tooltip: AppLocaleService.t('settingsTooltip', activeLang),
             onPressed: _avaaAsetukset,
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
@@ -1865,7 +1944,12 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                             child: ChoiceChip(
                               visualDensity: VisualDensity.compact,
                               label: Text(
-                                filter.label,
+                                switch (filter) {
+                                  BookshelfStatusFilter.all => AppLocaleService.t('filterAll', activeLang),
+                                  BookshelfStatusFilter.inProgress => AppLocaleService.t('filterInProgress', activeLang),
+                                  BookshelfStatusFilter.favorites => AppLocaleService.t('filterFavorites', activeLang),
+                                  BookshelfStatusFilter.finished => AppLocaleService.t('filterFinished', activeLang),
+                                },
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
@@ -2056,6 +2140,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                 ),
               ],
             ),
+      ),
     );
   }
 

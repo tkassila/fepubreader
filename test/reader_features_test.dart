@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fepubreader/data/indexed_book_scanner.dart';
+import 'package:fepubreader/util/app_locale_service.dart';
 import 'package:fepubreader/util/backup_service.dart';
 import 'package:fepubreader/util/book_navigation_helper.dart';
 import 'package:fepubreader/util/book_tts_service.dart';
@@ -567,6 +568,7 @@ void main() {
     });
 
     testWidgets('SelectionControlPanel näyttää suurennetut << < [yksikkö] > >> ja yksikkövalikon', (tester) async {
+      await AppLocaleService.asetaKieli('fi');
       int shiftLeftCount = 0;
       int shrinkCount = 0;
       int expandCount = 0;
@@ -636,6 +638,56 @@ void main() {
       await tester.tap(find.text('otsikon kappaleet'));
       await tester.pumpAndSettle();
       expect(pickedUnit, equals(SelectionUnit.headingSection));
+    });
+  });
+
+  group('AppLocaleService (GUI & Help monikielisyys)', () {
+    test('resolveSystemLanguage tukee fi, en, de, fr, sv, es ja palauttaa en muille', () {
+      expect(AppLocaleService.resolveSystemLanguage(const Locale('fi')), equals('fi'));
+      expect(AppLocaleService.resolveSystemLanguage(const Locale('en')), equals('en'));
+      expect(AppLocaleService.resolveSystemLanguage(const Locale('de')), equals('de'));
+      expect(AppLocaleService.resolveSystemLanguage(const Locale('fr')), equals('fr'));
+      expect(AppLocaleService.resolveSystemLanguage(const Locale('sv')), equals('sv'));
+      expect(AppLocaleService.resolveSystemLanguage(const Locale('es')), equals('es'));
+      expect(AppLocaleService.resolveSystemLanguage(const Locale('ja')), equals('en'));
+    });
+
+    test('asetaKieli vaihtaa GUI- ja Help-tekstit kaikkiin 6 kieleen ja tallentaa valinnan', () async {
+      final expectedBookshelf = {
+        'fi': 'Kirjahylly',
+        'en': 'Bookshelf',
+        'de': 'Bücherregal',
+        'fr': 'Bibliothèque',
+        'sv': 'Bokhylla',
+        'es': 'Biblioteca',
+      };
+      final expectedHelp = {
+        'fi': 'fepubreader – Käyttöohje',
+        'en': 'fepubreader – User Guide',
+        'de': 'fepubreader – Benutzerhandbuch',
+        'fr': 'fepubreader – Guide d’utilisation',
+        'sv': 'fepubreader – Användarguide',
+        'es': 'fepubreader – Guía de uso',
+      };
+
+      for (final code in AppLocaleService.supportedLanguages) {
+        await AppLocaleService.asetaKieli(code);
+        expect(AppLocaleService.selectedCode, equals(code));
+        expect(AppLocaleService.lang, equals(code));
+        expect(AppLocaleService.localeNotifier.value, equals(Locale(code)));
+        expect(AppLocaleService.t('bookshelfTitle'), equals(expectedBookshelf[code]));
+        expect(AppLocaleService.t('helpTitle'), equals(expectedHelp[code]));
+        expect(AppLocaleService.t('helpSec1Title'), isNotEmpty);
+        expect(AppLocaleService.t('helpSec5Body'), isNotEmpty);
+      }
+
+      await AppLocaleService.asetaKieli('de');
+      await AppLocaleService.alusta();
+      expect(AppLocaleService.selectedCode, equals('de'));
+      expect(AppLocaleService.lang, equals('de'));
+
+      await AppLocaleService.asetaKieli('auto');
+      expect(AppLocaleService.selectedCode, equals('auto'));
     });
   });
 }

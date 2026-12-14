@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'dart:io';
 
+import './util/app_locale_service.dart';
 import './util/book_storage_service.dart';
 import './util/book_tts_service.dart';
 import './util/permission_helper.dart';
@@ -69,7 +70,8 @@ void main() async {
   // Varmistetaan, että Flutter-ympäristö on valmis ennen asynkronisia kutsuja
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 1. Haetaan ja luodaan sisäisen muistin /Books-kansio
+  // 1. Alustetaan sovelluksen kieli ja luodaan sisäisen muistin /Books-kansio
+  await AppLocaleService.alusta();
   final String kirjakansioPolku = await _haeTaiLuoBooksKansio();
 
   // 2. Alustetaan hybriditallennuspalvelu (SAF Android 11+ / suoraluku vanhemmille)
@@ -135,20 +137,24 @@ class Lukusovellus extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Älykäs Lukusovellus',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        primarySwatch: Colors.blue,
-        useMaterial3: true, // Käytetään nykyaikaista Material 3 -käyttöliittymää
-      ),
-      // Määritetään kotisivu (Home)
-      home: AloituksenOhjaaja(
-        kirjakansioPolku: kirjakansioPolku,
-        automaattiAvausPolku: automaattiAvausPolku,
-        automaattiAvausSivu: automaattiAvausSivu,
-        automaattiAvausScrollRatio: automaattiAvausScrollRatio,
-        automaattiAvausOliPdf: automaattiAvausOliPdf,
+    return ValueListenableBuilder<Locale>(
+      valueListenable: AppLocaleService.localeNotifier,
+      builder: (context, locale, _) => MaterialApp(
+        title: AppLocaleService.t('appTitle'),
+        locale: locale,
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          primarySwatch: Colors.blue,
+          useMaterial3: true, // Käytetään nykyaikaista Material 3 -käyttöliittymää
+        ),
+        // Määritetään kotisivu (Home)
+        home: AloituksenOhjaaja(
+          kirjakansioPolku: kirjakansioPolku,
+          automaattiAvausPolku: automaattiAvausPolku,
+          automaattiAvausSivu: automaattiAvausSivu,
+          automaattiAvausScrollRatio: automaattiAvausScrollRatio,
+          automaattiAvausOliPdf: automaattiAvausOliPdf,
+        ),
       ),
     );
   }

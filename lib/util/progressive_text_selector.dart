@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'app_locale_service.dart';
 
 enum SelectionUnit {
   word,
@@ -860,13 +861,13 @@ class SelectionControlPanel extends StatelessWidget {
   static String _unitLabel(SelectionUnit unit) {
     switch (unit) {
       case SelectionUnit.word:
-        return 'sana';
+        return AppLocaleService.t('unitWord');
       case SelectionUnit.sentence:
-        return 'lause';
+        return AppLocaleService.t('unitSentence');
       case SelectionUnit.paragraph:
-        return 'kappale';
+        return AppLocaleService.t('unitParagraph');
       case SelectionUnit.headingSection:
-        return 'otsikon kappaleet';
+        return AppLocaleService.t('unitHeadingSection');
     }
   }
 
@@ -1019,7 +1020,7 @@ class SelectionControlPanel extends StatelessWidget {
                       IconButton(
                         icon: const Icon(Icons.close, color: Colors.white70, size: 18),
                         visualDensity: VisualDensity.compact,
-                        tooltip: 'Sulje valinta',
+                        tooltip: AppLocaleService.t('closeSelection'),
                         onPressed: onDismiss,
                       ),
                   ],
@@ -1076,7 +1077,7 @@ class SelectionControlPanel extends StatelessWidget {
                         children: [
                           TextButton.icon(
                             icon: const Icon(Icons.remove_circle_outline, size: 17),
-                            label: const Text('Vähennä'),
+                            label: Text(AppLocaleService.t('shrink')),
                             style: TextButton.styleFrom(
                               foregroundColor: result!.canShrink ? Colors.white : Colors.white30,
                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1086,7 +1087,7 @@ class SelectionControlPanel extends StatelessWidget {
                           ),
                           TextButton.icon(
                             icon: const Icon(Icons.add_circle_outline, size: 17),
-                            label: const Text('+ Laajenna'),
+                            label: Text(AppLocaleService.t('expand')),
                             style: TextButton.styleFrom(
                               foregroundColor: result!.canExpand ? Colors.white : Colors.white30,
                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1109,19 +1110,19 @@ class SelectionControlPanel extends StatelessWidget {
                   children: [
                     _ActionButton(
                       icon: Icons.copy,
-                      label: 'Kopioi',
+                      label: AppLocaleService.t('copy'),
                       color: Colors.white,
                       onTap: onCopy,
                     ),
                     _ActionButton(
                       icon: Icons.search,
-                      label: 'Verkkohaku',
+                      label: AppLocaleService.t('webSearch'),
                       color: Colors.lightBlueAccent,
                       onTap: onWebSearch,
                     ),
                     _ActionButton(
                       icon: Icons.auto_awesome,
-                      label: 'Tekoäly',
+                      label: AppLocaleService.t('aiSearch'),
                       color: Colors.purpleAccent,
                       isAccent: true,
                       onTap: onAiSearch,
@@ -1129,28 +1130,28 @@ class SelectionControlPanel extends StatelessWidget {
                     if (onTranslate != null)
                       _ActionButton(
                         icon: Icons.translate,
-                        label: 'Käännä',
+                        label: AppLocaleService.t('translate'),
                         color: Colors.indigoAccent,
                         onTap: onTranslate,
                       ),
                     if (onReadFromHere != null)
                       _ActionButton(
                         icon: Icons.record_voice_over,
-                        label: 'Lue tästä',
+                        label: AppLocaleService.t('readFromHere'),
                         color: Colors.orangeAccent,
                         onTap: onReadFromHere,
                       ),
                     if (onBookmark != null)
                       _ActionButton(
                         icon: Icons.bookmark_add,
-                        label: 'Kirjanmerkki',
+                        label: AppLocaleService.t('bookmark'),
                         color: Colors.amberAccent,
                         onTap: onBookmark,
                       ),
                     if (onMetaotsikko != null)
                       _ActionButton(
                         icon: Icons.title,
-                        label: 'Metaotsikkoon',
+                        label: AppLocaleService.t('setMetaTitle'),
                         color: Colors.tealAccent,
                         onTap: onMetaotsikko,
                       ),

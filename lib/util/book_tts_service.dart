@@ -1407,7 +1407,227 @@ class BookTtsService {
     );
   }
 
-  /// Staattinen dialogi kielivalinnalle, asennustilalle, uniajastimelle ja puhenopeudelle
+  /// Hakee laitteelta kaikki annettuun kieleen sopivat asennetut äänet.
+  static Future<List<Map<String, String>>> haeKielenAanet(
+    String targetLocale, {
+    bool pakotaPaivitys = false,
+  }) async {
+    try {
+      List<Map<String, String>> parsed =
+          (!pakotaPaivitys && _cachedVoices != null && _cachedVoices!.isNotEmpty)
+              ? _cachedVoices!
+              : <Map<String, String>>[];
+      if (parsed.isEmpty) {
+        final raw = await _sharedTts
+            .getVoices
+            .timeout(const Duration(milliseconds: 2500), onTimeout: () => null);
+        if (raw is List) {
+          parsed = <Map<String, String>>[];
+          for (final item in raw) {
+            if (item is Map) {
+              parsed.add(item.map((k, v) => MapEntry(k.toString(), v?.toString() ?? '')));
+            }
+          }
+          if (parsed.isNotEmpty) {
+            _cachedVoices = parsed;
+          }
+        }
+      }
+      return suodataAsennetutAanetKielelle(parsed, targetLocale);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static String _koekuunteluTeksti(String locale) {
+    final lang = locale.split('-').first.toLowerCase();
+    switch (lang) {
+      case 'fi':
+        return 'Tämä on valittu ääni lukemiseen.';
+      case 'de':
+        return 'Dies ist die ausgewählte Stimme.';
+      case 'fr':
+        return 'Voici la voix sélectionnée.';
+      case 'sv':
+        return 'Det här är den valda rösten.';
+      case 'es':
+        return 'Esta es la voz seleccionada.';
+      default:
+        return 'This is the selected reading voice.';
+    }
+  }
+
+  /// Soittaa lyhyen esikuuntelun valitulla äänellä.
+  static Future<void> koekuunteleAani({
+    required String locale,
+    required String voiceName,
+  }) async {
+    try {
+      await _sharedTts.stop().timeout(const Duration(seconds: 2), onTimeout: () => 0);
+      await _sharedTts
+          .setSpeechRate(speechRateNotifier.value)
+          .timeout(const Duration(seconds: 1), onTimeout: () => 0);
+      if (locale.isNotEmpty) {
+        await _sharedTts
+            .setLanguage(locale)
+            .timeout(const Duration(seconds: 2), onTimeout: () => 0);
+      }
+      if (voiceName.isNotEmpty && locale.isNotEmpty) {
+        await _sharedTts
+            .setVoice({'name': voiceName, 'locale': locale})
+            .timeout(const Duration(seconds: 2), onTimeout: () => 0);
+      }
+      await _sharedTts.speak(_koekuunteluTeksti(locale));
+    } catch (e) {
+      debugPrint('Äänen koekuunteluvirhe: $e');
+    }
+  }
+
+  /// Avaa kielen sisäisen äänivalitsimen, jossa käyttäjä voi selata asennettuja
+  /// ääniä, koekuunnella niitä ja valita suosikkiäänen kyseiselle kielelle.
+  static Future<String?> avaaAanivalitsin(
+    BuildContext context, {
+    required String kieliKoodi,
+    required String kieliNimi,
+    List<Map<String, String>>? voicesOverride,
+  }) async {
+    final voices = voicesOverride ?? await haeKielenAanet(kieliKoodi);
+    String? currentPref = await haeSuosikkiAani(kieliKoodi);
+    if (!context.mounted) return null;
+
+    return showDialog<String?>(
+      context: context,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (dlgCtx, setDlgState) {
+          return AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.record_voice_over, color: Colors.blueAccent, size: 22),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Valitse ääni ($kieliNimi)',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: voices.isEmpty
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Laitteelta ei löytynyt erillisiä asennettuja ääniä tälle kielelle.',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                        if (Platform.isAndroid) ...[
+                          const SizedBox(height: 12),
+                          ElevatedButton.icon(
+                            icon: const Icon(Icons.download, size: 16),
+                            label: const Text('Lataa äänipaketteja'),
+                            onPressed: () {
+                              Navigator.pop(dlgCtx);
+                              avaaTtsAaniLataus(context: context);
+                            },
+                          ),
+                        ],
+                      ],
+                    )
+                  : ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: voices.length + 1,
+                      itemBuilder: (ctx, idx) {
+                        if (idx == 0) {
+                          final isAuto = currentPref == null || currentPref!.isEmpty;
+                          return ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.auto_awesome, color: Colors.blueAccent),
+                            title: const Text(
+                              'Automaattinen (suosii offline-ääntä)',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            trailing: isAuto
+                                ? const Icon(Icons.check, color: Colors.green)
+                                : null,
+                            onTap: () async {
+                              await asetaSuosikkiAani(kieliKoodi, null);
+                              if (dlgCtx.mounted) Navigator.pop(dlgCtx, '');
+                            },
+                          );
+                        }
+                        final v = voices[idx - 1];
+                        final name = v['name'] ?? '';
+                        final loc = v['locale'] ?? kieliKoodi;
+                        final netReq = (v['network_required'] ?? '0').trim().toLowerCase();
+                        final isOffline = netReq != '1' && netReq != 'true';
+                        final isSel = currentPref == name;
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            isOffline ? Icons.offline_pin : Icons.cloud_queue,
+                            color: isOffline ? Colors.green.shade700 : Colors.blueGrey,
+                            size: 20,
+                          ),
+                          title: Text(
+                            'Ääni $idx ($loc)',
+                            style: TextStyle(
+                              fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '$name • ${isOffline ? 'Offline' : 'Verkko'}',
+                            style: const TextStyle(fontSize: 11),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.volume_up, size: 20, color: Colors.blueAccent),
+                                tooltip: 'Koekuuntele',
+                                onPressed: () => koekuunteleAani(
+                                  locale: loc,
+                                  voiceName: name,
+                                ),
+                              ),
+                              if (isSel) const Icon(Icons.check, color: Colors.green),
+                            ],
+                          ),
+                          onTap: () async {
+                            await asetaSuosikkiAani(kieliKoodi, name);
+                            setDlgState(() => currentPref = name);
+                            if (dlgCtx.mounted) Navigator.pop(dlgCtx, name);
+                          },
+                        );
+                      },
+                    ),
+            ),
+            actions: [
+              if (Platform.isAndroid)
+                TextButton.icon(
+                  icon: const Icon(Icons.download, size: 16),
+                  label: const Text('Lataa lisää'),
+                  onPressed: () {
+                    Navigator.pop(dlgCtx);
+                    avaaTtsAaniLataus(context: context);
+                  },
+                ),
+              TextButton(
+                onPressed: () => Navigator.pop(dlgCtx),
+                child: const Text('Sulje'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// Staattinen dialogi kielivalinnalle, äänivalinnalle, asennustilalle, uniajastimelle ja puhenopeudelle
   static Future<String?> avaaKielivalitsin(
     BuildContext context, {
     required String nykyinenKoodi,
@@ -1415,6 +1635,12 @@ class BookTtsService {
   }) async {
     await haePuhenopeus();
     Map<String, bool> asennetut = await tarkistaAsennetutKielet(pakotaPaivitys: true);
+    final Map<String, String?> suosikkiAanet = {};
+    for (final k in tuetutTtsKielet) {
+      if (k.code != 'auto') {
+        suosikkiAanet[k.code] = await haeSuosikkiAani(k.code);
+      }
+    }
     if (!context.mounted) return null;
     return showModalBottomSheet<String>(
       context: context,
@@ -1496,17 +1722,23 @@ class BookTtsService {
                           final item = tuetutTtsKielet[index];
                           final isSelected = item.code == nykyinenKoodi;
                           final bool? onAsennettu = item.code == 'auto' ? null : asennetut[item.code];
+                          final String? valittuAani = item.code == 'auto' ? null : suosikkiAanet[item.code];
+                          final String perusTila = onAsennettu == true
+                              ? '${item.code} • Offline-ääni asennettu'
+                              : onAsennettu == false
+                                  ? '${item.code} • Offline-äänipaketti puuttuu'
+                                  : item.code;
+                          final String alaTeksti = (valittuAani != null && valittuAani.isNotEmpty)
+                              ? '$perusTila • Ääni: $valittuAani'
+                              : perusTila;
                           return ListTile(
                             dense: true,
                             leading: Text(item.flag, style: const TextStyle(fontSize: 22)),
                             title: Text(item.name, style: TextStyle(fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
                             subtitle: item.code != 'auto'
                                 ? Text(
-                                    onAsennettu == true
-                                        ? '${item.code} • Offline-ääni asennettu'
-                                        : onAsennettu == false
-                                            ? '${item.code} • Offline-äänipaketti puuttuu'
-                                            : item.code,
+                                    alaTeksti,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: onAsennettu == false
@@ -1520,6 +1752,42 @@ class BookTtsService {
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
+                                if (item.code != 'auto' && onAsennettu != false)
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.blueAccent,
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    icon: const Icon(Icons.graphic_eq, size: 15),
+                                    label: const Text('Ääni', style: TextStyle(fontSize: 11)),
+                                    onPressed: () async {
+                                      final chosen = await avaaAanivalitsin(
+                                        ctx,
+                                        kieliKoodi: item.code,
+                                        kieliNimi: item.name,
+                                      );
+                                      if (chosen != null && ctx.mounted) {
+                                        final updatedPref = await haeSuosikkiAani(item.code);
+                                        if (ctx.mounted) {
+                                          setSheetState(() {
+                                            suosikkiAanet[item.code] = updatedPref;
+                                          });
+                                        }
+                                        if (ttsInstance != null &&
+                                            (ttsInstance.selectedLanguageCode == item.code ||
+                                                ttsInstance.selectedLanguageCode == 'auto')) {
+                                          final bool wasPlaying = ttsInstance.state == BookTtsState.playing;
+                                          if (wasPlaying) await ttsInstance.pause();
+                                          await ttsInstance._paivitaKieliPuheelle(
+                                            teksti: ttsInstance._currentFullText,
+                                          );
+                                          if (wasPlaying) await ttsInstance.resume();
+                                        }
+                                      }
+                                    },
+                                  ),
                                 if (onAsennettu == false && Platform.isAndroid)
                                   TextButton.icon(
                                     style: TextButton.styleFrom(
