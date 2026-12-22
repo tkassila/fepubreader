@@ -16,14 +16,13 @@ import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 /**
- * Uudelleenkäytettävä Android SAF (Storage Access Framework) -käsittelijä.
+ * Reusable Android SAF (Storage Access Framework) handler.
  *
- * Tukee nopeaa hakemistolistausta (ContentResolver.query + DocumentsContract),
- * atomista tiedostojen kirjoitusta (.part -> rename) ilman (1)-duplikaatteja,
- * lukemista tavuina tai suorana välimuistikopiona sekä poistamista.
+ * Supports fast directory listing (ContentResolver.query + DocumentsContract),
+ * atomic file writes (.part -> rename) without (1) duplicates,
+ * reading as bytes or directly into a local cache copy, and deletion.
  *
- * Voidaan käyttää sellaisenaan sekä lukevassa että /Books-kansioon kirjoittavassa
- * Flutter-sovelluksessa.
+ * Can be used as-is in both reading and /Books-writing Flutter apps.
  */
 class SafStorageHandler(
     private val activity: Activity,
@@ -87,7 +86,7 @@ class SafStorageHandler(
                     ?.map { it.lowercase() }
                     ?: emptyList()
                 if (treeUriStr.isNullOrEmpty()) {
-                    result.error("INVALID_ARGS", "treeUri puuttuu", null)
+                    result.error("INVALID_ARGS", "treeUri is missing", null)
                     return
                 }
                 executor.execute {
@@ -136,7 +135,7 @@ class SafStorageHandler(
             "readBytes" -> {
                 val documentUriStr = call.argument<String>("documentUri")
                 if (documentUriStr.isNullOrEmpty()) {
-                    result.error("INVALID_ARGS", "documentUri puuttuu", null)
+                    result.error("INVALID_ARGS", "documentUri is missing", null)
                     return
                 }
                 executor.execute {
@@ -153,7 +152,7 @@ class SafStorageHandler(
                 val documentUriStr = call.argument<String>("documentUri")
                 val destPath = call.argument<String>("destPath")
                 if (documentUriStr.isNullOrEmpty() || destPath.isNullOrEmpty()) {
-                    result.error("INVALID_ARGS", "documentUri tai destPath puuttuu", null)
+                    result.error("INVALID_ARGS", "documentUri or destPath is missing", null)
                     return
                 }
                 executor.execute {
@@ -173,7 +172,7 @@ class SafStorageHandler(
                 val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
                 val overwrite = call.argument<Boolean>("overwrite") ?: false
                 if (treeUriStr.isNullOrEmpty() || localSourcePath.isNullOrEmpty() || fileName.isNullOrEmpty()) {
-                    result.error("INVALID_ARGS", "Pakollisia parametreja puuttuu", null)
+                    result.error("INVALID_ARGS", "Required parameters are missing", null)
                     return
                 }
                 executor.execute {
@@ -181,7 +180,7 @@ class SafStorageHandler(
                         val sourceFile = File(localSourcePath)
                         if (!sourceFile.exists()) {
                             activity.runOnUiThread {
-                                result.error("SOURCE_NOT_FOUND", "Lähdetiedostoa ei löydy: $localSourcePath", null)
+                                result.error("SOURCE_NOT_FOUND", "Source file not found: $localSourcePath", null)
                             }
                             return@execute
                         }
@@ -209,7 +208,7 @@ class SafStorageHandler(
                 val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
                 val overwrite = call.argument<Boolean>("overwrite") ?: false
                 if (treeUriStr.isNullOrEmpty() || bytes == null || fileName.isNullOrEmpty()) {
-                    result.error("INVALID_ARGS", "Pakollisia parametreja puuttuu", null)
+                    result.error("INVALID_ARGS", "Required parameters are missing", null)
                     return
                 }
                 executor.execute {
@@ -282,7 +281,7 @@ class SafStorageHandler(
 
     private fun startPickDirectory(initialRelativePath: String, result: MethodChannel.Result) {
         if (pendingTreeResult != null) {
-            result.error("PICKER_ACTIVE", "Kansionvalitsin on jo auki", null)
+            result.error("PICKER_ACTIVE", "Directory picker is already open", null)
             return
         }
         pendingTreeResult = result
@@ -315,8 +314,8 @@ class SafStorageHandler(
     }
 
     /**
-     * Kutsutaan MainActivity.onActivityResult-metodista.
-     * Palauttaa true, jos tulos kuului SafStorageHandlerille.
+     * Called from MainActivity.onActivityResult.
+     * Returns true if the result belonged to SafStorageHandler.
      */
     fun handleActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQUEST_CODE_OPEN_TREE) return false
@@ -338,7 +337,7 @@ class SafStorageHandler(
             activity.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
             pending.success(treeUri.toString())
         } catch (e: Exception) {
-            // Joillakin laitteilla vain lukuoikeus onnistuu; yritetään pelkällä lukuoikeudella
+            // On some devices only read permission succeeds; retry with read-only permission
             try {
                 activity.contentResolver.takePersistableUriPermission(
                     treeUri,
@@ -402,7 +401,7 @@ class SafStorageHandler(
                         traverse(docId, relPath)
                     } else {
                         val lower = name.lowercase()
-                        // Ohitetaan keskeneräiset kirjoitustiedostot (.part / .tmp)
+                        // Skip incomplete temporary write files (.part / .tmp)
                         if (lower.endsWith(".part") || lower.endsWith(".tmp")) continue
                         if (extensions.isNotEmpty() && extensions.none { lower.endsWith(it) }) continue
 
@@ -481,7 +480,7 @@ class SafStorageHandler(
             val buffer = ByteArrayOutputStream()
             input.copyTo(buffer, bufferSize = 64 * 1024)
             return buffer.toByteArray()
-        } ?: throw IllegalStateException("Tiedostoa ei voitu avata lukemista varten: $documentUri")
+        } ?: throw IllegalStateException("Could not open file for reading: $documentUri")
     }
 
     private fun copyUriToLocalFile(documentUri: Uri, destFile: File) {
@@ -493,7 +492,7 @@ class SafStorageHandler(
                     input.copyTo(output, bufferSize = 64 * 1024)
                     output.flush()
                 }
-            } ?: throw IllegalStateException("SAF-tiedostoa ei voitu lukea: $documentUri")
+            } ?: throw IllegalStateException("Could not read SAF file: $documentUri")
 
             if (destFile.exists()) {
                 destFile.delete()
@@ -509,10 +508,10 @@ class SafStorageHandler(
     }
 
     /**
-     * Kirjoittaa tiedoston SAF-kansioon turvallisesti:
-     * - Jos tiedosto on jo olemassa ja overwrite=false -> palauttaa null (ei luo (1)-duplikaattia).
-     * - Jos tiedosto on jo olemassa ja overwrite=true -> ylikirjoittaa olemassa olevan URI:n.
-     * - Uusi tiedosto kirjoitetaan ensin .part-nimellä ja nimetään lopulliseksi kirjoituksen jälkeen.
+     * Writes a file safely into a SAF directory:
+     * - If the file already exists and overwrite=false -> returns null (does not create a (1) duplicate).
+     * - If the file already exists and overwrite=true -> overwrites the existing URI.
+     * - A new file is written with a .part suffix first and renamed once writing completes.
      */
     private fun writeToSafDirectory(
         treeUri: Uri,
@@ -530,7 +529,7 @@ class SafStorageHandler(
             resolver.openOutputStream(existingUri, "wt")?.use { out ->
                 writer(out)
                 out.flush()
-            } ?: throw IllegalStateException("Olemassa olevaa SAF-tiedostoa ei voitu avata kirjoitukseen")
+            } ?: throw IllegalStateException("Could not open existing SAF file for writing")
             return existingUri
         }
 
@@ -542,7 +541,7 @@ class SafStorageHandler(
         val tempName = "$fileName.part"
         var createdUri: Uri? = null
         try {
-            // Kirjoitetaan ensin .part-päätteellä, jotta toinen sovellus ei lue keskeneräistä tiedostoa
+            // Write with a .part suffix first so other apps do not read an incomplete file
             createdUri = DocumentsContract.createDocument(
                 resolver,
                 parentDocUri,
@@ -553,16 +552,16 @@ class SafStorageHandler(
                 resolver.openOutputStream(createdUri, "wt")?.use { out ->
                     writer(out)
                     out.flush()
-                } ?: throw IllegalStateException("SAF-kirjoitusvirtaa ei voitu avata")
+                } ?: throw IllegalStateException("Could not open SAF output stream")
 
-                // Nimetään valmis tiedosto lopulliseen nimeen
+                // Rename the completed file to its final name
                 try {
                     val renamed = DocumentsContract.renameDocument(resolver, createdUri, fileName)
                     if (renamed != null) {
                         return renamed
                     }
                 } catch (_: Exception) {
-                    // Jos provider ei tue renameDocumentia, poistetaan .part ja kirjoitetaan suoraan
+                    // If the provider does not support renameDocument, delete .part and write directly
                     try {
                         DocumentsContract.deleteDocument(resolver, createdUri)
                     } catch (_: Exception) {}
@@ -578,14 +577,14 @@ class SafStorageHandler(
             throw e
         }
 
-        // Fallback: suora luonti lopullisella nimellä
+        // Fallback: create directly with the final name
         val directUri = DocumentsContract.createDocument(resolver, parentDocUri, mimeType, fileName)
-            ?: throw IllegalStateException("SAF-tiedoston luonti epäonnistui: $fileName")
+            ?: throw IllegalStateException("Failed to create SAF file: $fileName")
         try {
             resolver.openOutputStream(directUri, "wt")?.use { out ->
                 writer(out)
                 out.flush()
-            } ?: throw IllegalStateException("SAF-kirjoitusvirtaa ei voitu avata")
+            } ?: throw IllegalStateException("Could not open SAF output stream")
             return directUri
         } catch (e: Exception) {
             try {

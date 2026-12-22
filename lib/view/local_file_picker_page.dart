@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-/// Paikallisen tallennustilan tiedosto- ja kansioselain.
-/// Mahdollistaa laitteen sisäisen muistin ja kansioiden selailun suoraan sovelluksessa,
-/// tiedostojen tai kansion valinnan sekä vahvistamisen "Valmis"-painikkeella.
+/// Local storage file and folder browser.
+/// Allows browsing the device's internal memory and folders directly in the app,
+/// selecting files or a folder, and confirming with the "Valmis" button.
 class LocalFilePickerPage extends StatefulWidget {
   final bool isFolderPicker;
   final String? initialPath;
@@ -28,17 +28,17 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
   bool _isLoading = true;
   String? _errorMessage;
 
-  // Pikapainikkeet yleisiin kansioihin
+  // Quick shortcut buttons for common folders
   final List<Map<String, String>> _shortcuts = [];
 
   @override
   void initState() {
     super.initState();
     _currentPath = widget.initialPath ?? '/storage/emulated/0';
-    _alustaPikavalinnatJaAvaa();
+    _initShortcutsAndOpen();
   }
 
-  Future<void> _alustaPikavalinnatJaAvaa() async {
+  Future<void> _initShortcutsAndOpen() async {
     _shortcuts.clear();
 
     if (Platform.isAndroid) {
@@ -50,7 +50,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
         _shortcuts.add({'name': 'Books', 'path': '/storage/emulated/0/Books', 'icon': 'books'});
       }
 
-      // Etsitään mahdolliset ulkoiset SD-kortit
+      // Look for any external SD cards
       try {
         final storageDir = Directory('/storage');
         if (await storageDir.exists()) {
@@ -78,16 +78,16 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
       } catch (_) {}
     }
 
-    // Jos oletuspolku ei ole olemassa, käytetään ensimmäistä saatavilla olevaa pikavalintaa
+    // If the default path does not exist, use the first available shortcut
     final dir = Directory(_currentPath);
     if (!await dir.exists() && _shortcuts.isNotEmpty) {
       _currentPath = _shortcuts.first['path']!;
     }
 
-    await _lueNykyinenHakemisto();
+    await _readCurrentDirectory();
   }
 
-  Future<void> _lueNykyinenHakemisto() async {
+  Future<void> _readCurrentDirectory() async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -111,7 +111,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
 
       for (var e in entities) {
         final name = p.basename(e.path);
-        if (name.startsWith('.')) continue; // Ohitetaan piilotiedostot
+        if (name.startsWith('.')) continue; // Skip hidden files
 
         if (e is Directory) {
           folders.add(e);
@@ -123,7 +123,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
         }
       }
 
-      // Järjestetään aakkosjärjestykseen
+      // Sort alphabetically
       folders.sort((a, b) => p.basename(a.path).toLowerCase().compareTo(p.basename(b.path).toLowerCase()));
       books.sort((a, b) => p.basename(a.path).toLowerCase().compareTo(p.basename(b.path).toLowerCase()));
 
@@ -142,19 +142,19 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
     }
   }
 
-  void _siirryKansioon(String uusiPolku) {
-    _currentPath = uusiPolku;
-    _lueNykyinenHakemisto();
+  void _navigateToFolder(String newPath) {
+    _currentPath = newPath;
+    _readCurrentDirectory();
   }
 
-  void _siirryYlemmas() {
+  void _navigateUp() {
     final parent = Directory(_currentPath).parent;
     if (parent.path != _currentPath && parent.path.isNotEmpty) {
-      _siirryKansioon(parent.path);
+      _navigateToFolder(parent.path);
     }
   }
 
-  void _toggleValitseKaikki() {
+  void _toggleSelectAll() {
     setState(() {
       if (_selectedFiles.length == _bookFiles.length) {
         _selectedFiles.clear();
@@ -164,7 +164,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
     });
   }
 
-  String _formatKoko(int bytes) {
+  String _formatSize(int bytes) {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
@@ -210,13 +210,13 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Päivitä näkymä',
-            onPressed: _lueNykyinenHakemisto,
+            onPressed: _readCurrentDirectory,
           ),
         ],
       ),
       body: Column(
         children: [
-          // 1. Pikavalintapalkki (Sisäinen muisti, Lataukset, Asiakirjat, SD-kortti)
+          // 1. Shortcuts bar (Internal storage, Downloads, Documents, SD card)
           if (_shortcuts.isNotEmpty)
             Container(
               color: Colors.blue.shade50,
@@ -232,7 +232,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
                         avatar: Icon(_getShortcutIcon(sc['icon']!), size: 16, color: isCurrent ? Colors.blueAccent : Colors.grey.shade700),
                         label: Text(sc['name']!, style: TextStyle(fontSize: 12, fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal)),
                         backgroundColor: isCurrent ? Colors.white : Colors.grey.shade200,
-                        onPressed: () => _siirryKansioon(sc['path']!),
+                        onPressed: () => _navigateToFolder(sc['path']!),
                       ),
                     );
                   }).toList(),
@@ -240,7 +240,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
               ),
             ),
 
-          // 2. Nykyinen polku & Ylös-painike
+          // 2. Current path & Up button
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
@@ -252,7 +252,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
                 IconButton(
                   icon: const Icon(Icons.arrow_upward),
                   tooltip: 'Ylös ylempään kansioon',
-                  onPressed: onJuuri ? null : _siirryYlemmas,
+                  onPressed: onJuuri ? null : _navigateUp,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(),
                 ),
@@ -270,14 +270,14 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
                   TextButton.icon(
                     icon: Icon(_selectedFiles.length == _bookFiles.length ? Icons.deselect : Icons.select_all, size: 16),
                     label: Text(_selectedFiles.length == _bookFiles.length ? 'Tyhjennä' : 'Kaikki (${_bookFiles.length})', style: const TextStyle(fontSize: 12)),
-                    onPressed: _toggleValitseKaikki,
+                    onPressed: _toggleSelectAll,
                     style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
                   ),
               ],
             ),
           ),
 
-          // 3. Tiedostojen ja kansioiden listaus
+          // 3. File and folder listing
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
@@ -295,7 +295,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
                               ElevatedButton(
                                 onPressed: () {
                                   if (_shortcuts.isNotEmpty) {
-                                    _siirryKansioon(_shortcuts.first['path']!);
+                                    _navigateToFolder(_shortcuts.first['path']!);
                                   }
                                 },
                                 child: const Text('Palaa pääkansioon'),
@@ -319,7 +319,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
                             itemCount: _subFolders.length + (widget.isFolderPicker ? 0 : _bookFiles.length),
                             separatorBuilder: (context, index) => Divider(height: 1, color: Colors.grey.shade200),
                             itemBuilder: (context, index) {
-                              // Kansiot ensin
+                              // Folders first
                               if (index < _subFolders.length) {
                                 final folder = _subFolders[index];
                                 final folderName = p.basename(folder.path);
@@ -328,11 +328,11 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
                                   leading: const Icon(Icons.folder, color: Colors.amber, size: 30),
                                   title: Text(folderName, style: const TextStyle(fontWeight: FontWeight.w600)),
                                   trailing: const Icon(Icons.chevron_right, color: Colors.grey),
-                                  onTap: () => _siirryKansioon(folder.path),
+                                  onTap: () => _navigateToFolder(folder.path),
                                 );
                               }
 
-                              // Tiedostot (vain tiedostonvalintatilassa)
+                              // Files (only in file picker mode)
                               final fileIndex = index - _subFolders.length;
                               final file = _bookFiles[fileIndex];
                               final fileName = p.basename(file.path);
@@ -390,13 +390,13 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
                                   ),
                                 ),
                                 title: Text(fileName, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-                                subtitle: Text(_formatKoko(fileSize), style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                                subtitle: Text(_formatSize(fileSize), style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
                               );
                             },
                           ),
           ),
 
-          // 4. ALAPALKKI JA "VALMIS"-PAINONAPPI
+          // 4. Bottom bar and "Valmis" (Done) button
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(

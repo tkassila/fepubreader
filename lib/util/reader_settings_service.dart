@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Lukunäkymän väriteema (Vaalea / Sepia / Yötila).
+/// Color theme for the reader view (Light / Sepia / Dark).
 enum ReaderThemeMode {
   light('light', 'Vaalea', Color(0xFFFFFFFF), Color(0xFF1A1A1A)),
   sepia('sepia', 'Sepia', Color(0xFFF4ECD8), Color(0xFF3B2F1E)),
@@ -27,7 +27,7 @@ enum ReaderThemeMode {
   }
 }
 
-/// EPUB-tekstin fonttiperhevalinta.
+/// Font family selection for EPUB text.
 enum ReaderFontFamily {
   system('system', 'Oletus', null),
   serif('serif', 'Serif', 'serif'),
@@ -48,7 +48,7 @@ enum ReaderFontFamily {
   }
 }
 
-/// Tallennetut lukunäkymän asetukset (yhteiset EPUB- ja PDF-lukijoille).
+/// Saved reader view appearance settings (shared between EPUB and PDF readers).
 class ReaderAppearanceSettings {
   final ReaderThemeMode themeMode;
   final double lineHeight;
@@ -73,7 +73,7 @@ class ReaderAppearanceSettings {
   }
 }
 
-/// Palvelu lukuteeman (Vaalea / Sepia / Yötila), rivivälin ja fontin hallintaan.
+/// Service for managing reader theme (Light / Sepia / Dark), line height, and font.
 class ReaderSettingsService {
   static const String _themePrefKey = 'reader_theme_mode';
   static const String _lineHeightPrefKey = 'reader_line_height';
@@ -83,7 +83,7 @@ class ReaderSettingsService {
       ValueNotifier<ReaderAppearanceSettings>(const ReaderAppearanceSettings());
   static bool _loaded = false;
 
-  /// PDF-yötilan väri-inversiomatriisi (kääntää mustan ja valkoisen pehmeästi silmäystävälliseksi).
+  /// Color inversion matrix for PDF dark mode (softly inverts black and white for comfortable reading).
   static const List<double> pdfDarkColorMatrix = <double>[
     -0.92, 0, 0, 0, 238,
     0, -0.92, 0, 0, 238,
@@ -91,8 +91,8 @@ class ReaderSettingsService {
     0, 0, 0, 1, 0,
   ];
 
-  /// Lataa lukuasetukset SharedPreferencesistä (kerran).
-  static Future<ReaderAppearanceSettings> lataaAsetukset() async {
+  /// Loads reader appearance settings from SharedPreferences (once).
+  static Future<ReaderAppearanceSettings> loadSettings() async {
     if (_loaded) return notifier.value;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -109,8 +109,8 @@ class ReaderSettingsService {
     return notifier.value;
   }
 
-  /// Päivittää ja tallentaa lukuasetukset levylle.
-  static Future<void> paivitaAsetukset(ReaderAppearanceSettings uusi) async {
+  /// Updates and persists reader appearance settings to disk.
+  static Future<void> updateSettings(ReaderAppearanceSettings uusi) async {
     notifier.value = uusi;
     _loaded = true;
     try {
@@ -121,8 +121,8 @@ class ReaderSettingsService {
     } catch (_) {}
   }
 
-  /// Käärii PDF-näkymän valitun teeman mukaisella värisuodattimella.
-  static Widget sovellaPdfTeema({
+  /// Wraps a PDF view with a color filter matching the selected theme.
+  static Widget applyPdfTheme({
     required ReaderThemeMode mode,
     required Widget child,
   }) {
@@ -145,12 +145,12 @@ class ReaderSettingsService {
     }
   }
 
-  /// Avaa luettavuus- ja teemavalikon (Vaalea / Sepia / Yötila, riviväli, fontti).
-  static Future<void> avaaTeemaAsetukset(
+  /// Opens the readability and theme settings sheet (Light / Sepia / Dark, line height, font).
+  static Future<void> openThemeSettings(
     BuildContext context, {
     required bool onEpub,
   }) async {
-    await lataaAsetukset();
+    await loadSettings();
     if (!context.mounted) return;
     await showModalBottomSheet<void>(
       context: context,
@@ -196,7 +196,7 @@ class ReaderSettingsService {
                           padding: const EdgeInsets.symmetric(horizontal: 4),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(10),
-                            onTap: () => paivitaAsetukset(settings.copyWith(themeMode: mode)),
+                            onTap: () => updateSettings(settings.copyWith(themeMode: mode)),
                             child: Container(
                               padding: const EdgeInsets.symmetric(vertical: 10),
                               decoration: BoxDecoration(
@@ -261,7 +261,7 @@ class ReaderSettingsService {
                       max: 2.0,
                       divisions: 8,
                       label: settings.lineHeight.toStringAsFixed(1),
-                      onChanged: (val) => paivitaAsetukset(settings.copyWith(lineHeight: val)),
+                      onChanged: (val) => updateSettings(settings.copyWith(lineHeight: val)),
                     ),
                     const SizedBox(height: 6),
                     const Text(
@@ -285,7 +285,7 @@ class ReaderSettingsService {
                           ),
                           selected: selected,
                           selectedColor: Colors.blueAccent,
-                          onSelected: (_) => paivitaAsetukset(settings.copyWith(fontFamily: f)),
+                          onSelected: (_) => updateSettings(settings.copyWith(fontFamily: f)),
                         );
                       }).toList(),
                     ),

@@ -24,11 +24,11 @@ void main() {
       });
 
       final prefs = await SharedPreferences.getInstance();
-      final tulos = IndexedBookScanner.palautaLukutiedot(bookPath, null, prefs);
+      final result = IndexedBookScanner.restoreReadingData(bookPath, null, prefs);
 
-      expect(tulos.page, 42);
-      expect(tulos.scrollRatio, closeTo(0.65, 0.0001));
-      expect(tulos.timestamp, 1700000000000);
+      expect(result.page, 42);
+      expect(result.scrollRatio, closeTo(0.65, 0.0001));
+      expect(result.timestamp, 1700000000000);
     });
 
     test('käyttää SharedPreferences-tietoja, jos ne ovat uudempia kuin indeksissä', () async {
@@ -39,7 +39,7 @@ void main() {
         'readpos_time_$key': 1700000500000,
       });
 
-      final vanha = IndexedBook(
+      final previous = IndexedBook(
         title: 'Testi',
         path: bookPath,
         isPdf: true,
@@ -50,11 +50,11 @@ void main() {
       );
 
       final prefs = await SharedPreferences.getInstance();
-      final tulos = IndexedBookScanner.palautaLukutiedot(bookPath, vanha, prefs);
+      final result = IndexedBookScanner.restoreReadingData(bookPath, previous, prefs);
 
-      expect(tulos.page, 88);
-      expect(tulos.scrollRatio, closeTo(0.3, 0.0001));
-      expect(tulos.timestamp, 1700000500000);
+      expect(result.page, 88);
+      expect(result.scrollRatio, closeTo(0.3, 0.0001));
+      expect(result.timestamp, 1700000500000);
     });
 
     test('säilyttää indeksin tiedot, jos indeksi on uudempi kuin SharedPreferences', () async {
@@ -65,7 +65,7 @@ void main() {
         'readpos_time_$key': 1700000100000,
       });
 
-      final vanha = IndexedBook(
+      final previous = IndexedBook(
         title: 'Testi',
         path: bookPath,
         isPdf: true,
@@ -76,11 +76,11 @@ void main() {
       );
 
       final prefs = await SharedPreferences.getInstance();
-      final tulos = IndexedBookScanner.palautaLukutiedot(bookPath, vanha, prefs);
+      final result = IndexedBookScanner.restoreReadingData(bookPath, previous, prefs);
 
-      expect(tulos.page, 55);
-      expect(tulos.scrollRatio, closeTo(0.8, 0.0001));
-      expect(tulos.timestamp, 1700000900000);
+      expect(result.page, 55);
+      expect(result.scrollRatio, closeTo(0.8, 0.0001));
+      expect(result.timestamp, 1700000900000);
     });
 
     test('palauttaa oletusarvot, jos tallennettua lukukohtaa ei ole', () async {
@@ -88,14 +88,14 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
 
       expect(
-        ReadingPositionService.haeTallennettuLukukohtaSynkronisesti(bookPath, prefs),
+        ReadingPositionService.getSavedPositionSync(bookPath, prefs),
         isNull,
       );
 
-      final tulos = IndexedBookScanner.palautaLukutiedot(bookPath, null, prefs);
-      expect(tulos.page, 1);
-      expect(tulos.scrollRatio, 0.0);
-      expect(tulos.timestamp, 0);
+      final result = IndexedBookScanner.restoreReadingData(bookPath, null, prefs);
+      expect(result.page, 1);
+      expect(result.scrollRatio, 0.0);
+      expect(result.timestamp, 0);
     });
   });
 }

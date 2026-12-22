@@ -9,17 +9,17 @@ import 'mobi_to_epub_converter.dart';
 import 'screen_wake_helper.dart';
 import 'text_encoding_helper.dart';
 
-/// Hylätyn / ohitetun kirjan tiedot tuonnin aikana
+/// Details of a rejected/skipped book during import
 class SkippedBook {
   final String title;
   final String reason;
   SkippedBook(this.title, this.reason);
 }
 
-/// Tuonnin vaiheet
+/// Import phases
 enum ImportPhase { copying, indexing, completed, error }
 
-/// Tuonnin reaaliaikainen edistymistila
+/// Real-time import progress state
 class BookImportProgress {
   final ImportPhase phase;
   final int current;
@@ -45,7 +45,7 @@ class BookImportProgress {
   int get progressPercent => (progressRatio * 100).toInt();
 }
 
-/// Tuontioperaation lopputulos
+/// Final result of an import operation
 class BookImportResult {
   final int importedCount;
   final List<SkippedBook> skipped;
@@ -58,35 +58,34 @@ class BookImportResult {
   });
 }
 
-/// GUI:sta riippumaton kirjojen massatuontipalvelu (Singleton).
+/// GUI-independent bulk book import service (Singleton).
 ///
-/// Hoitaa tiedostojen kopioinnin, duplikaattitarkistukset sekä
-/// IndexedBookScanner-metatieto- ja kansikuvaskannauksen taustalla
-/// käyttöliittymää jumiuttamatta.
+/// Handles file copying, duplicate checks, and background
+/// IndexedBookScanner metadata and cover scanning without freezing the UI.
 class BookImportService {
   BookImportService._();
   static final BookImportService instance = BookImportService._();
 
   final ValueNotifier<BookImportProgress?> progressNotifier = ValueNotifier(null);
 
-  bool _peruutettu = false;
+  bool _isCancelled = false;
 
   bool get isImporting => progressNotifier.value?.isRunning ?? false;
 
-  /// Nollaa edistymisilmoituksen (esim. kun käyttäjä sulkee bannerin)
-  void nollaaTila() {
+  /// Resets the progress notification (e.g., when the user dismisses the banner)
+  void resetState() {
     if (!isImporting) {
       progressNotifier.value = null;
     }
   }
 
-  /// Keskeyttää meneillään olevan tuonnin
-  void peruuta() {
-    _peruutettu = true;
+  /// Cancels the ongoing import
+  void cancel() {
+    _isCancelled = true;
   }
 
-  /// Tuo valitut tiedostopolut kohdehakemistoon
-  Future<BookImportResult> tuoTiedostot({
+  /// Imports the selected file paths into the target directory
+  Future<BookImportResult> importFiles({
     required List<String> tiedostoPolut,
     required String kohdeHakemisto,
     List<IndexedBook>? nykyisetKirjat,
@@ -99,7 +98,7 @@ class BookImportService {
       );
     }
 
-    _peruutettu = false;
+    _isCancelled = false;
     final List<SkippedBook> skipped = [];
     int lisatytMaara = 0;
     final int totalFiles = tiedostoPolut.length;
@@ -108,9 +107,9 @@ class BookImportService {
       return BookImportResult(importedCount: 0, skipped: [], updatedBooks: nykyisetKirjat ?? []);
     }
 
-    await ScreenWakeHelper.asetaNayttoPaalle(true);
+    await ScreenWakeHelper.setKeepScreenOn(true);
     try {
-      // Varmistetaan että kohdehakemisto on olemassa (suoraluvussa)
+      // Ensure the target directory exists (in direct file mode)
       if (!BookStorageService.instance.isSafMode) {
         final kohdeDir = Directory(kohdeHakemisto);
         if (!await kohdeDir.exists()) {
@@ -118,21 +117,21 @@ class BookImportService {
         }
       }
 
-      // Haetaan nykyiset kirjat duplikaattitarkistusta varten
+      // Fetch current books for duplicate checking
       List<IndexedBook> vertailuKirjat = nykyisetKirjat ?? await IndexedBookScanner.lueIndeksi();
       final Set<String> tuodutTiedostonimet = {};
 
-      // ── VAIHE 1: Tiedostojen tarkistus ja kopiointi ──
+      // ── PHASE 1: File verification and copying ──
       for (int i = 0; i < totalFiles; i++) {
-        if (_peruutettu) {
+        if (_isCancelled) {
           skipped.add(SkippedBook('Loput tiedostot', 'Käyttäjä keskeytti tuonnin'));
           break;
         }
 
         final lahdePolku = tiedostoPolut[i];
-        final bool onMobi = MobiToEpubConverter.onkoMobiTiedosto(lahdePolku);
+        final bool onMobi = MobiToEpubConverter.isMobiFile(lahdePolku);
         final fileName = p.basename(lahdePolku);
-        final nimiIlmanPaatetta = TextEncodingHelper.korjaaMerkistovirheet(p.basenameWithoutExtension(fileName));
+        final nimiIlmanPaatetta = TextEncodingHelper.fixEncodingErrors(p.basenameWithoutExtension(fileName));
         final String kohdeTiedostonimi = onMobi ? '$nimiIlmanPaatetta.epub' : fileName;
         final String kohdeNimiLower = kohdeTiedostonimi.toLowerCase();
         final kohdePolku = p.join(kohdeHakemisto, kohdeTiedostonimi);
@@ -150,11 +149,11 @@ class BookImportService {
           importedCount: lisatytMaara,
         );
 
-        // Duplikaattitarkistus kirjastosta ja käynnissä olevasta tuontierästä
+        // Duplicate check against library and current import batch
         final bool onJoListalla = tuodutTiedostonimet.contains(kohdeNimiLower) ||
             vertailuKirjat.any((k) =>
                 k.path == kohdePolku ||
-                BookStorageService.puraTiedostonimi(k.path).toLowerCase() == kohdeNimiLower ||
+                BookStorageService.extractFileName(k.path).toLowerCase() == kohdeNimiLower ||
                 k.title.toLowerCase() == nimiIlmanPaatetta.toLowerCase());
 
         if (onJoListalla) {
@@ -162,8 +161,8 @@ class BookImportService {
           continue;
         }
 
-        // Duplikaattitarkistus kohteesta (SAF tai suoraluku)
-        final String? olemassa = await BookStorageService.instance.etsiKirjaNimella(
+        // Duplicate check in target (SAF or direct file mode)
+        final String? olemassa = await BookStorageService.instance.findBookByName(
           kohdeTiedostonimi,
           suoraPolkuOverride: kohdeHakemisto,
         );
@@ -172,7 +171,7 @@ class BookImportService {
           continue;
         }
 
-        // Fyysinen käsittely: MOBI muunnetaan ensin EPUBiksi, muut kopioidaan atomisesti (.part -> lopullinen)
+        // Physical processing: MOBI is converted to EPUB first, others copied atomically (.part -> final)
         try {
           String? kirjoitettu;
           if (onMobi) {
@@ -183,11 +182,11 @@ class BookImportService {
                 'import_${DateTime.now().millisecondsSinceEpoch}_$kohdeTiedostonimi',
               );
               try {
-                await MobiToEpubConverter.muunnaEpubiksi(
+                await MobiToEpubConverter.convertToEpub(
                   File(lahdePolku),
                   kohdeEpubPolku: tempEpub,
                 );
-                kirjoitettu = await BookStorageService.instance.kirjoitaTiedostoPolusta(
+                kirjoitettu = await BookStorageService.instance.writeFileFromPath(
                   tempEpub,
                   kohdeTiedostonimi,
                 );
@@ -200,14 +199,14 @@ class BookImportService {
                 }
               }
             } else {
-              await MobiToEpubConverter.muunnaEpubiksi(
+              await MobiToEpubConverter.convertToEpub(
                 File(lahdePolku),
                 kohdeEpubPolku: kohdePolku,
               );
               kirjoitettu = await File(kohdePolku).exists() ? kohdePolku : null;
             }
           } else {
-            kirjoitettu = await BookStorageService.instance.kirjoitaTiedostoPolusta(
+            kirjoitettu = await BookStorageService.instance.writeFileFromPath(
               lahdePolku,
               kohdeTiedostonimi,
               suoraPolkuOverride: kohdeHakemisto,
@@ -223,14 +222,14 @@ class BookImportService {
           skipped.add(SkippedBook(nimiIlmanPaatetta, onMobi ? 'MOBI-muunnos epäonnistui: $e' : 'Kopiointivirhe: $e'));
         }
 
-        // Anna GUI-säikeelle tilaa piirtää kehys sulavasti
+        // Give the UI thread a chance to render a frame smoothly
         await Future.delayed(const Duration(milliseconds: 10));
       }
 
-      // ── VAIHE 2: Indeksointi ja kansikuvien generointi ──
+      // ── PHASE 2: Indexing and cover generation ──
       List<IndexedBook> paivitetytKirjat = vertailuKirjat;
 
-      if (lisatytMaara > 0 || await IndexedBookScanner.tarkistaMuutoksetTaustalla(kohdeHakemisto, vertailuKirjat)) {
+      if (lisatytMaara > 0 || await IndexedBookScanner.checkForChangesInBackground(kohdeHakemisto, vertailuKirjat)) {
         progressNotifier.value = BookImportProgress(
           phase: ImportPhase.indexing,
           current: 0,
@@ -259,7 +258,7 @@ class BookImportService {
         );
       }
 
-      // ── VAIHE 3: Valmis ──
+      // ── PHASE 3: Completed ──
       final result = BookImportResult(
         importedCount: lisatytMaara,
         skipped: skipped,
@@ -281,12 +280,12 @@ class BookImportService {
 
       return result;
     } finally {
-      await ScreenWakeHelper.asetaNayttoPaalle(false);
+      await ScreenWakeHelper.setKeepScreenOn(false);
     }
   }
 
-  /// Tuo kokonaisen kansion kaikki .pdf, .epub ja .mobi -kirjat
-  Future<BookImportResult> tuoKansiosta({
+  /// Imports all .pdf, .epub, and .mobi books from an entire folder
+  Future<BookImportResult> importFromFolder({
     required String lahdeKansio,
     required String kohdeHakemisto,
     List<IndexedBook>? nykyisetKirjat,
@@ -319,7 +318,7 @@ class BookImportService {
       );
     }
 
-    return tuoTiedostot(
+    return importFiles(
       tiedostoPolut: loydetytPolut,
       kohdeHakemisto: kohdeHakemisto,
       nykyisetKirjat: nykyisetKirjat,

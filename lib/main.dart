@@ -8,26 +8,26 @@ import './util/app_locale_service.dart';
 import './util/book_storage_service.dart';
 import './util/book_tts_service.dart';
 import './util/permission_helper.dart';
-// Tuodaan kaikki aiemmin luodut komponentit projektistasi
+// Import all previously created components from the project
 import './view/list_book_page.dart';
 import './view/pdf_page.dart';
 import './view/epub_page.dart';
 
-/// Hakee ja luo sisäisen muistin /Books-hakemiston kirjoille (.pdf ja .epub).
-/// Androidissa aina sisäisen muistin standardi /storage/emulated/0/Books.
-Future<String> _haeTaiLuoBooksKansio() async {
+/// Gets and creates the internal storage /Books directory for books (.pdf and .epub).
+/// On Android, always uses the standard internal storage path /storage/emulated/0/Books.
+Future<String> _getOrCreateBooksFolder() async {
   if (Platform.isAndroid) {
-    const String androidBooksPolku = '/storage/emulated/0/Books';
-    final standardiBooks = Directory(androidBooksPolku);
+    const String androidBooksPath = '/storage/emulated/0/Books';
+    final standardBooks = Directory(androidBooksPath);
     try {
-      if (!await standardiBooks.exists()) {
-        await standardiBooks.create(recursive: true);
+      if (!await standardBooks.exists()) {
+        await standardBooks.create(recursive: true);
       }
     } catch (_) {}
-    return androidBooksPolku;
+    return androidBooksPath;
   }
 
-  // Muut alustat (Linux, Windows, Desktop)
+  // Other platforms (Linux, Windows, Desktop)
   final docDir = await getApplicationDocumentsDirectory();
   final fallbackBooks = Directory(p.join(docDir.path, 'Books'));
   if (!await fallbackBooks.exists()) {
@@ -38,26 +38,26 @@ Future<String> _haeTaiLuoBooksKansio() async {
   return fallbackBooks.path;
 }
 
-/// Siirtää tai kopioi aiemmin vanhoissa 'Kirjat'-kansioissa olleet kirjat uuteen /Books-kansioon
-Future<void> _migroiVanhatKirjatJosTarpeen(String uusiBooksPolku) async {
+/// Moves or copies books previously stored in old 'Kirjat' folders to the new /Books folder.
+Future<void> _migrateOldBooksIfNeeded(String newBooksPath) async {
   try {
     final extDir = await getExternalStorageDirectory();
     final docDir = await getApplicationDocumentsDirectory();
-    final List<Directory> vanhatKansiot = [
+    final List<Directory> oldFolders = [
       if (extDir != null) Directory('${extDir.path}/Kirjat'),
       Directory('${docDir.path}/Kirjat'),
     ];
 
-    final uusiDir = Directory(uusiBooksPolku);
-    for (final vanha in vanhatKansiot) {
-      if (await vanha.exists()) {
-        final files = vanha.listSync().whereType<File>();
+    final newDir = Directory(newBooksPath);
+    for (final oldDir in oldFolders) {
+      if (await oldDir.exists()) {
+        final files = oldDir.listSync().whereType<File>();
         for (final file in files) {
           final ext = p.extension(file.path).toLowerCase();
           if (ext == '.pdf' || ext == '.epub') {
-            final kohdePolku = p.join(uusiDir.path, p.basename(file.path));
-            if (!File(kohdePolku).existsSync()) {
-              await file.copy(kohdePolku);
+            final targetPath = p.join(newDir.path, p.basename(file.path));
+            if (!File(targetPath).existsSync()) {
+              await file.copy(targetPath);
             }
           }
         }
@@ -67,66 +67,66 @@ Future<void> _migroiVanhatKirjatJosTarpeen(String uusiBooksPolku) async {
 }
 
 void main() async {
-  // Varmistetaan, että Flutter-ympäristö on valmis ennen asynkronisia kutsuja
+  // Ensure the Flutter binding is initialized before making async calls
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 1. Alustetaan sovelluksen kieli ja luodaan sisäisen muistin /Books-kansio
-  await AppLocaleService.alusta();
-  final String kirjakansioPolku = await _haeTaiLuoBooksKansio();
+  // 1. Initialize app locale and create the internal storage /Books folder
+  await AppLocaleService.initialize();
+  final String bookFolderPath = await _getOrCreateBooksFolder();
 
-  // 2. Alustetaan hybriditallennuspalvelu (SAF Android 11+ / suoraluku vanhemmille)
-  await BookStorageService.instance.alusta(kirjakansioPolku);
+  // 2. Initialize hybrid storage service (SAF on Android 11+ / direct file access on older versions)
+  await BookStorageService.instance.initialize(bookFolderPath);
 
-  // Pyydetään laitteen tallennustilaoikeus vain jos SAF-kansio ei ole jo käytössä
+  // Request device storage permission only if a SAF folder is not already in use
   if (!BookStorageService.instance.isSafMode) {
-    await PermissionHelper.pyydaTallennustilaOikeus();
+    await PermissionHelper.requestStoragePermission();
   }
 
-  // 3. Migroidaan mahdolliset aiemmat kirjat vanhoista kansioista /Books-kansioon
+  // 3. Migrate any existing books from old folders to /Books
   if (!BookStorageService.instance.isSafMode) {
-    await _migroiVanhatKirjatJosTarpeen(kirjakansioPolku);
+    await _migrateOldBooksIfNeeded(bookFolderPath);
   }
 
-  // 4. Tarkistetaan muistista, onko jokin kirja jäänyt viimeksi kesken
+  // 4. Check preferences to see if a book was left open last time
   final prefs = await SharedPreferences.getInstance();
-  String? viimeisinKirjaPolku = prefs.getString('viimeksi_luettu_polku');
-  int viimeisinSivu = prefs.getInt('viimeksi_luettu_sivu') ?? 1;
-  double viimeisinOffset = prefs.getDouble('viimeksi_luettu_offset') ?? 0.0;
-  bool? oliPdf = prefs.getBool('viimeksi_luettu_olipdf');
+  String? lastBookPath = prefs.getString('viimeksi_luettu_polku');
+  int lastPage = prefs.getInt('viimeksi_luettu_sivu') ?? 1;
+  double lastOffset = prefs.getDouble('viimeksi_luettu_offset') ?? 0.0;
+  bool? wasPdf = prefs.getBool('viimeksi_luettu_olipdf');
 
-  // Varmistetaan vielä, että kyseinen tiedosto on edelleen olemassa (suoraluku tai SAF)
-  bool kirjaLoytyy = viimeisinKirjaPolku != null &&
-      await BookStorageService.instance.tiedostoOlemassa(viimeisinKirjaPolku);
+  // Verify that the file still exists (direct access or SAF)
+  bool bookExists = lastBookPath != null &&
+      await BookStorageService.instance.fileExists(lastBookPath);
 
-  // Jos edellisellä kerralla TTS oli päällä, jäädään kirjahyllyyn odottamaan
-  // käyttäjän kirjavalintaa eikä avata kirjaa automaattisesti käynnistyksessä.
-  bool oliTtsPaalla = false;
-  if (kirjaLoytyy) {
-    final tts1 = await BookTtsService.haeTallennettuTila(viimeisinKirjaPolku);
-    final tts2 = await BookTtsService.haeTallennettuTila(
-      viimeisinKirjaPolku,
+  // If TTS was active during the previous session, stay on the bookshelf waiting for
+  // the user's selection instead of auto-opening the book on startup.
+  bool wasTtsActive = false;
+  if (bookExists) {
+    final tts1 = await BookTtsService.loadSavedState(lastBookPath);
+    final tts2 = await BookTtsService.loadSavedState(
+      lastBookPath,
       suffix: 'view2',
     );
-    oliTtsPaalla = tts1 != null || tts2 != null;
+    wasTtsActive = tts1 != null || tts2 != null;
   }
 
-  runApp(Lukusovellus(
-    kirjakansioPolku: kirjakansioPolku,
-    automaattiAvausPolku: (kirjaLoytyy && !oliTtsPaalla) ? viimeisinKirjaPolku : null,
-    automaattiAvausSivu: viimeisinSivu,
-    automaattiAvausScrollRatio: viimeisinOffset,
-    automaattiAvausOliPdf: oliPdf ?? true,
+  runApp(ReaderApp(
+    kirjakansioPolku: bookFolderPath,
+    automaattiAvausPolku: (bookExists && !wasTtsActive) ? lastBookPath : null,
+    automaattiAvausSivu: lastPage,
+    automaattiAvausScrollRatio: lastOffset,
+    automaattiAvausOliPdf: wasPdf ?? true,
   ));
 }
 
-class Lukusovellus extends StatelessWidget {
+class ReaderApp extends StatelessWidget {
   final String kirjakansioPolku;
   final String? automaattiAvausPolku;
   final int automaattiAvausSivu;
   final double automaattiAvausScrollRatio;
   final bool automaattiAvausOliPdf;
 
-  const Lukusovellus({
+  const ReaderApp({
     super.key,
     required this.kirjakansioPolku,
     this.automaattiAvausPolku,
@@ -145,10 +145,10 @@ class Lukusovellus extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           primarySwatch: Colors.blue,
-          useMaterial3: true, // Käytetään nykyaikaista Material 3 -käyttöliittymää
+          useMaterial3: true, // Use the modern Material 3 UI
         ),
-        // Määritetään kotisivu (Home)
-        home: AloituksenOhjaaja(
+        // Configure the home page
+        home: StartupRouter(
           kirjakansioPolku: kirjakansioPolku,
           automaattiAvausPolku: automaattiAvausPolku,
           automaattiAvausSivu: automaattiAvausSivu,
@@ -160,15 +160,15 @@ class Lukusovellus extends StatelessWidget {
   }
 }
 
-// Tämä widget ohjaa käyttäjän joko suoraan kirjaan tai hyllyyn käynnistyksessä
-class AloituksenOhjaaja extends StatefulWidget {
+// This widget routes the user either directly to a book or to the bookshelf on startup
+class StartupRouter extends StatefulWidget {
   final String kirjakansioPolku;
   final String? automaattiAvausPolku;
   final int automaattiAvausSivu;
   final double automaattiAvausScrollRatio;
   final bool automaattiAvausOliPdf;
 
-  const AloituksenOhjaaja({
+  const StartupRouter({
     super.key,
     required this.kirjakansioPolku,
     this.automaattiAvausPolku,
@@ -178,38 +178,38 @@ class AloituksenOhjaaja extends StatefulWidget {
   });
 
   @override
-  State<AloituksenOhjaaja> createState() => _AloituksenOhjaajaState();
+  State<StartupRouter> createState() => _StartupRouterState();
 }
 
-class _AloituksenOhjaajaState extends State<AloituksenOhjaaja> {
+class _StartupRouterState extends State<StartupRouter> {
 
   final bool _bDebug = false;
 
   @override
   void initState() {
     super.initState();
-    // Suoritetaan tarkistus heti kun ensimmäinen frame on piirretty ruudulle
+    // Run the check as soon as the first frame has been rendered
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _tarkistaAutomaattiAvaus();
+      _checkAutoOpen();
     });
   }
 
-  void _tarkistaAutomaattiAvaus() async {
+  void _checkAutoOpen() async {
     if (widget.automaattiAvausPolku != null) {
-      // 1. Avataan viimeksi kesken jäänyt dokumentti automaattisesti
+      // 1. Auto-open the last unfinished document
       if (_bDebug) {
-        debugPrint("Automaattiavaus aktivoitu tiedostolle: ${widget.automaattiAvausPolku}");
+        debugPrint("Auto-open activated for file: ${widget.automaattiAvausPolku}");
       }
 
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (context) => widget.automaattiAvausOliPdf
-              ? PdfLukuruutu(
+              ? PdfReaderPage(
                   tiedostoPolku: widget.automaattiAvausPolku!,
                   aloitusSivu: widget.automaattiAvausSivu,
                 )
-              : EpubLukuruutu(
+              : EpubReaderPage(
                   tiedostoPolku: widget.automaattiAvausPolku!,
                   aloitusSivu: widget.automaattiAvausSivu,
                   aloitusScrollRatio: widget.automaattiAvausScrollRatio,
@@ -218,7 +218,7 @@ class _AloituksenOhjaajaState extends State<AloituksenOhjaaja> {
       );
     }
 
-    // 2. Kun kirja suljetaan (tai jos mitään ei ollut kesken), siirrytään suoraan indeksoituun kirjahyllyyn
+    // 2. When the book is closed (or if none was unfinished), go to the indexed bookshelf
     if (mounted) {
       Navigator.pushReplacement(
         context,
@@ -231,7 +231,7 @@ class _AloituksenOhjaajaState extends State<AloituksenOhjaaja> {
 
   @override
   Widget build(BuildContext context) {
-    // Näytetään lyhyt latausruutu siirtymän aikana
+    // Show a brief loading screen during transition
     return const Scaffold(
       body: Center(
         child: Column(
@@ -387,14 +387,14 @@ class _MyHomePageState extends State<MyHomePage> {
           onTap: (){
             setState(() {
               if (_bTurnIntoRigth) {
-                // Lukitsee näytön vaakatilaan
+                // Lock screen to landscape orientation
                 SystemChrome.setPreferredOrientations([
                   DeviceOrientation.landscapeRight,
                   DeviceOrientation.landscapeLeft,
                 ]);
                 _bTurnIntoRigth = false;
               } else {
-                // Palauttaa normaalin pystysuunnan (portrait) käyttäjälle
+                // Restore normal portrait orientation for the user
                 SystemChrome.setPreferredOrientations([
                 DeviceOrientation.portraitUp,
                 ]);

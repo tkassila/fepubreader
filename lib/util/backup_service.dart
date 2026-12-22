@@ -4,13 +4,13 @@ import '../data/indexed_book_scanner.dart';
 import 'book_storage_service.dart';
 import 'reader_settings_service.dart';
 
-/// Varmuuskopiointipalvelu lukukohtien, TTS-kohtien, kirjanmerkkien/yliviivausten/
-/// muistiinpanojen, kokoelmien, suosikkien, lukuasetusten ja mukautettujen
-/// metatietojen vientiin ja palautukseen yhtenä JSON-tiedostona.
+/// Backup service for exporting and restoring reading positions, TTS positions,
+/// bookmarks/highlights/notes, collections, favorites, reading settings, and
+/// custom metadata as a single JSON file.
 class BookBackupService {
   static const int backupFormatVersion = 1;
 
-  static bool _onVarmuuskopioitavaAvain(String key) {
+  static bool _isBackupableKey(String key) {
     return key.startsWith('read_pos_') ||
         key.startsWith('read_ratio_') ||
         key.startsWith('read_time_') ||
@@ -21,15 +21,15 @@ class BookBackupService {
         key == 'user_book_collections_v1';
   }
 
-  /// Muodostaa koko sovelluksen käyttäjätiedoista JSON-varmuuskopion.
-  static Future<String> luoVarmuuskopioJson({
+  /// Creates a JSON backup of all user data in the application.
+  static Future<String> createBackupJson({
     List<IndexedBook>? kirjat,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final Map<String, dynamic> prefsData = {};
 
     for (final key in prefs.getKeys()) {
-      if (!_onVarmuuskopioitavaAvain(key)) continue;
+      if (!_isBackupableKey(key)) continue;
       final val = prefs.get(key);
       if (val is String || val is int || val is double || val is bool) {
         prefsData[key] = val;
@@ -41,7 +41,7 @@ class BookBackupService {
     final bookList = kirjat ?? await IndexedBookScanner.lueIndeksi();
     final List<Map<String, dynamic>> bookMetaList = bookList
         .map((k) => {
-              'canonicalId': BookStorageService.normalisoiTunniste(k.path),
+              'canonicalId': BookStorageService.normalizeIdentifier(k.path),
               'path': k.path,
               'title': k.title,
               'author': k.author,
@@ -74,9 +74,9 @@ class BookBackupService {
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
 
-  /// Palauttaa JSON-varmuuskopion SharedPreferencesiin ja yhdistää mukautetut
-  /// metatiedot, suosikit, kokoelmat ja lukukohdat olemassa olevaan kirjaindeksiin.
-  static Future<({int prefsCount, int booksUpdated})> palautaVarmuuskopioJson(
+  /// Restores a JSON backup into SharedPreferences and merges custom metadata,
+  /// favorites, collections, and reading positions into the existing book index.
+  static Future<({int prefsCount, int booksUpdated})> restoreBackupJson(
     String jsonStr, {
     bool paivitaIndeksi = true,
   }) async {
@@ -92,7 +92,7 @@ class BookBackupService {
     if (rawPrefs is Map) {
       for (final entry in rawPrefs.entries) {
         final key = entry.key.toString();
-        if (!_onVarmuuskopioitavaAvain(key)) continue;
+        if (!_isBackupableKey(key)) continue;
         final val = entry.value;
         if (val is bool) {
           await prefs.setBool(key, val);
@@ -113,8 +113,8 @@ class BookBackupService {
       }
     }
 
-    // Päivitetään lukuasetukset heti muistiin
-    await ReaderSettingsService.lataaAsetukset();
+    // Update reader settings in memory immediately
+    await ReaderSettingsService.loadSettings();
 
     int booksUpdated = 0;
     final rawBooks = decoded['books'];
@@ -125,14 +125,14 @@ class BookBackupService {
         final map = Map<String, dynamic>.from(item);
         final cid = (map['canonicalId']?.toString().isNotEmpty == true)
             ? map['canonicalId'].toString()
-            : BookStorageService.normalisoiTunniste(map['path']?.toString() ?? '');
+            : BookStorageService.normalizeIdentifier(map['path']?.toString() ?? '');
         if (cid.isNotEmpty) {
           backupByCanonical[cid] = map;
         }
       }
 
       for (final book in currentBooks) {
-        final cid = BookStorageService.normalisoiTunniste(book.path);
+        final cid = BookStorageService.normalizeIdentifier(book.path);
         final b = backupByCanonical[cid];
         if (b == null) continue;
 
@@ -177,7 +177,7 @@ class BookBackupService {
       }
 
       if (booksUpdated > 0) {
-        await IndexedBookScanner.tallennaIndeksi(currentBooks);
+        await IndexedBookScanner.saveIndex(currentBooks);
       }
     }
 

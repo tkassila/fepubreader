@@ -1,25 +1,25 @@
 import 'dart:convert';
 
-/// Apuluokka metatietojen merkistövirheiden (Mojibake, UTF-16BE, PDF-oktaalit, HTML-entiteetit) korjaamiseen.
+/// Helper class for fixing metadata character encoding errors (Mojibake, UTF-16BE, PDF octals, HTML entities).
 class TextEncodingHelper {
-  /// Korjaa tekstin merkistövirheet monipuolisesti:
-  /// - Poistaa UTF-16BE BOM-merkit (\uFEFF, þÿ) ja tulkkaa UTF-16BE tavut
-  /// - Poistaa tyhjät null-merkit (\x00)
-  /// - Purkaa HTML-entiteetit (&auml;, &#228;, &amp; jne.)
-  /// - Korjaa UTF-8 Mojibake -merkit (Ã¤ -> ä, Ã¶ -> ö, Ã¥ -> å jne.)
-  static String korjaaMerkistovirheet(String? raw) {
+  /// Fixes text encoding issues thoroughly:
+  /// - Strips UTF-16BE BOM markers (\uFEFF, þÿ) and decodes UTF-16BE bytes
+  /// - Removes null characters (\x00)
+  /// - Decodes HTML entities (&auml;, &#228;, &amp;, etc.)
+  /// - Fixes UTF-8 Mojibake sequences (Ã¤ -> ä, Ã¶ -> ö, Ã¥ -> å, etc.)
+  static String fixEncodingErrors(String? raw) {
     if (raw == null || raw.trim().isEmpty) return '';
 
     String text = raw.trim();
 
-    // 1. Karsitaan alusta ja lopusta lainausmerkit
+    // 1. Strip leading and trailing quotes
     if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
       if (text.length >= 2) {
         text = text.substring(1, text.length - 1).trim();
       }
     }
 
-    // 2. Jos teksti alkaa UTF-16BE BOM:lla (þÿ tai \uFEFF)
+    // 2. If the text starts with a UTF-16BE BOM (þÿ or \uFEFF)
     if (text.startsWith('\uFEFF')) {
       text = text.substring(1);
     } else if (text.startsWith('þÿ') ||
@@ -37,30 +37,30 @@ class TextEncodingHelper {
       }
     }
 
-    // 3. Poistetaan haitalliset null-merkit
+    // 3. Remove harmful null characters
     if (text.contains('\x00')) {
       text = text.replaceAll('\x00', '');
     }
 
-    // 4. Puretaan HTML-entiteetit (yleisiä EPUB-metatiedoissa)
-    text = puraHtmlEntiteetit(text);
+    // 4. Decode HTML entities (common in EPUB metadata)
+    text = decodeHtmlEntities(text);
 
-    // 5. Korjataan UTF-8 Mojibake (kun UTF-8 on luettu vahingossa Latin1 / Windows-1252:na)
-    text = korjaaMojibake(text);
+    // 5. Fix UTF-8 Mojibake (when UTF-8 was mistakenly decoded as Latin1 / Windows-1252)
+    text = fixMojibake(text);
 
-    // Siistitään ylimääräiset moninkertaiset välilyönnit ja rivinvaihdot
+    // Collapse excessive whitespace and line breaks
     text = text.replaceAll(RegExp(r'\s+'), ' ');
 
     return text.trim();
   }
 
-  /// Korjaa UTF-8 Mojibake -merkistövirheet
-  static String korjaaMojibake(String text) {
+  /// Fixes UTF-8 Mojibake encoding errors
+  static String fixMojibake(String text) {
     if (!text.contains('Ã') && !text.contains('Â') && !text.contains('â€')) {
       return text;
     }
 
-    // Yritetään ensin täyttä uudelleendekoodausta Latin1 -> UTF-8 turvallisesti ilman poikkeuksia
+    // First try a full Latin1 -> UTF-8 re-decode safely without throwing
     try {
       if (text.codeUnits.every((c) => c <= 255)) {
         final decoded = utf8.decode(text.codeUnits, allowMalformed: false);
@@ -69,11 +69,11 @@ class TextEncodingHelper {
         }
       }
     } catch (_) {
-      // Jos teksti sisältää sekaisin oikeita merkkejä ja mojibakea,
-      // korvataan tunnetuimmat esiintymät alla
+      // If the text mixes valid characters and mojibake,
+      // replace the most common occurrences below
     }
 
-    // Korvataan tunnetut suomen kielen ja pohjoismaiset Mojibake-parit
+    // Replace common Finnish and Nordic Mojibake pairs
     return text
         .replaceAll('Ã¤', 'ä')
         .replaceAll('Ã¶', 'ö')
@@ -97,8 +97,8 @@ class TextEncodingHelper {
         .replaceAll('Â', '');
   }
 
-  /// Purkaa HTML / XML -entiteetit tekstistä
-  static String puraHtmlEntiteetit(String text) {
+  /// Decodes HTML / XML entities in text
+  static String decodeHtmlEntities(String text) {
     if (!text.contains('&')) return text;
 
     String result = text
@@ -123,7 +123,7 @@ class TextEncodingHelper {
         .replaceAll('&mdash;', '—')
         .replaceAll('&hellip;', '…');
 
-    // Desimaalientiteetit: &#228; -> ä
+    // Decimal entities: &#228; -> ä
     result = result.replaceAllMapped(RegExp(r'&#(\d+);'), (match) {
       final code = int.tryParse(match.group(1)!);
       if (code != null && code > 0 && code < 65536) {
@@ -132,7 +132,7 @@ class TextEncodingHelper {
       return match.group(0)!;
     });
 
-    // Heksadesimaalientiteetit: &#xE4; -> ä
+    // Hexadecimal entities: &#xE4; -> ä
     result = result.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (match) {
       final code = int.tryParse(match.group(1)!, radix: 16);
       if (code != null && code > 0 && code < 65536) {
@@ -144,7 +144,7 @@ class TextEncodingHelper {
     return result;
   }
 
-  /// PDFDocEncoding -erikoismerkkien kartoitus (ISO 32000-1 Annex D, Table D.2)
+  /// PDFDocEncoding special character mapping (ISO 32000-1 Annex D, Table D.2)
   static const Map<int, String> _pdfDocEncodingMap = {
     0x18: '\u02D8', // breve
     0x19: '\u02C7', // caron
@@ -184,20 +184,20 @@ class TextEncodingHelper {
     0xA0: '€',
   };
 
-  /// Purkaa PDF-spesifit merkkijonot (oktaalipaikat, heksadesimaalit, UTF-16BE BOM ja erikoismerkit)
-  static String puraPdfMerkkijono(String raw) {
+  /// Decodes PDF-specific strings (octal escapes, hex strings, UTF-16BE BOM, and special characters)
+  static String decodePdfString(String raw) {
     if (raw.trim().isEmpty) return '';
 
     String cleaned = raw.trim();
 
-    // 1. Poistetaan PDF-rivinjatkot (\ heti ennen rivinvaihtoa)
+    // 1. Remove PDF line continuations (\ immediately before a line break)
     cleaned = cleaned.replaceAll(RegExp(r'\\\r?\n'), '');
 
-    // 2. Tarkistetaan onko kyseessä PDF-heksamerkkijono: <FEFF004B0069...> tai <4B6172707061>
+    // 2. Check if this is a PDF hex string: <FEFF004B0069...> or <4B6172707061>
     if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
       var hex = cleaned.substring(1, cleaned.length - 1).replaceAll(RegExp(r'\s+'), '');
       if (hex.length % 2 != 0) {
-        // PDF-standardi: pariton heksadesimaalijono täydennetään '0':lla lopusta
+        // PDF spec: odd-length hex string is padded with a trailing '0'
         hex += '0';
       }
       if (hex.isNotEmpty) {
@@ -207,16 +207,16 @@ class TextEncodingHelper {
             bytes.add(int.parse(hex.substring(i, i + 2), radix: 16));
           }
 
-          // UTF-16BE BOM:lla (<FEFF...>)
+          // UTF-16BE with BOM (<FEFF...>)
           if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
             final codeUnits = <int>[];
             for (int i = 2; i + 1 < bytes.length; i += 2) {
               codeUnits.add((bytes[i] << 8) | bytes[i + 1]);
             }
-            return korjaaMerkistovirheet(String.fromCharCodes(codeUnits));
+            return fixEncodingErrors(String.fromCharCodes(codeUnits));
           }
 
-          // UTF-16BE ilman BOM:ia (vuorotellen nollatavu: esim. <004B0061...>)
+          // UTF-16BE without BOM (alternating zero bytes, e.g. <004B0061...>)
           if (bytes.length >= 4 &&
               ((bytes[0] == 0 && bytes[2] == 0) || (bytes[1] == 0 && bytes[3] == 0))) {
             final isBE = bytes[0] == 0;
@@ -224,27 +224,27 @@ class TextEncodingHelper {
             for (int i = 0; i + 1 < bytes.length; i += 2) {
               codeUnits.add(isBE ? ((bytes[i] << 8) | bytes[i + 1]) : ((bytes[i + 1] << 8) | bytes[i]));
             }
-            return korjaaMerkistovirheet(String.fromCharCodes(codeUnits));
+            return fixEncodingErrors(String.fromCharCodes(codeUnits));
           }
 
-          // Yritetään UTF-8
+          // Try UTF-8
           try {
-            return korjaaMerkistovirheet(utf8.decode(bytes));
+            return fixEncodingErrors(utf8.decode(bytes));
           } catch (_) {
-            return korjaaMerkistovirheet(latin1.decode(bytes));
+            return fixEncodingErrors(latin1.decode(bytes));
           }
         } catch (_) {}
       }
     }
 
-    // 3. Puretaan PDF-oktaaliesitykset: \344 -> ä (228), \376\377 -> BOM jne.
+    // 3. Decode PDF octal escapes: \344 -> ä (228), \376\377 -> BOM, etc.
     cleaned = cleaned.replaceAllMapped(RegExp(r'\\([0-7]{1,3})'), (m) {
       final octalStr = m.group(1)!;
       final charCode = int.parse(octalStr, radix: 8) & 0xFF;
       return String.fromCharCode(charCode);
     });
 
-    // 4. Puretaan PDF-ohjausmerkit ja korvausmerkit
+    // 4. Decode PDF control and escape sequences
     cleaned = cleaned
         .replaceAll(r'\)', ')')
         .replaceAll(r'\(', '(')
@@ -255,7 +255,7 @@ class TextEncodingHelper {
         .replaceAll(r'\b', '')
         .replaceAll(r'\f', '');
 
-    // 5. Tarkistetaan onko tekstissä UTF-16BE BOM (\uFEFF tai \xFE\xFF / þÿ)
+    // 5. Check for UTF-16BE BOM (\uFEFF or \xFE\xFF / þÿ)
     if (cleaned.length >= 2 &&
         (cleaned.startsWith('\uFEFF') ||
          (cleaned.codeUnitAt(0) == 0xFE && cleaned.codeUnitAt(1) == 0xFF))) {
@@ -266,10 +266,10 @@ class TextEncodingHelper {
         final lo = cleaned.codeUnitAt(i + 1) & 0xFF;
         codeUnits.add((hi << 8) | lo);
       }
-      return korjaaMerkistovirheet(String.fromCharCodes(codeUnits));
+      return fixEncodingErrors(String.fromCharCodes(codeUnits));
     }
 
-    // 6. Tarkistetaan onko UTF-16BE ilman BOM:ia (nollatavut vuorotellen)
+    // 6. Check for UTF-16BE without BOM (alternating zero bytes)
     if (cleaned.length >= 4 &&
         ((cleaned.codeUnitAt(0) == 0 && cleaned.codeUnitAt(2) == 0) ||
          (cleaned.codeUnitAt(1) == 0 && cleaned.codeUnitAt(3) == 0))) {
@@ -280,21 +280,21 @@ class TextEncodingHelper {
         final c2 = cleaned.codeUnitAt(i + 1) & 0xFF;
         codeUnits.add(isBE ? ((c1 << 8) | c2) : ((c2 << 8) | c1));
       }
-      return korjaaMerkistovirheet(String.fromCharCodes(codeUnits));
+      return fixEncodingErrors(String.fromCharCodes(codeUnits));
     }
 
-    // 7. Jos teksti on puhdasta UTF-8:aa tavuina (koodit 0..255)
+    // 7. If the text is raw UTF-8 stored as byte values (codes 0..255)
     if (cleaned.codeUnits.any((c) => c > 127 && c <= 255)) {
       try {
         final bytes = cleaned.codeUnits.map((c) => c & 0xFF).toList();
         final decoded = utf8.decode(bytes, allowMalformed: false);
         if (decoded.isNotEmpty) {
-          return korjaaMerkistovirheet(decoded);
+          return fixEncodingErrors(decoded);
         }
       } catch (_) {}
     }
 
-    // 8. Sovelletaan PDFDocEncoding -erikoismerkkejä (0x80-0x9F, mm. ajatusviivat – ja —)
+    // 8. Apply PDFDocEncoding special characters (0x80-0x9F, including dashes – and —)
     final sb = StringBuffer();
     for (int i = 0; i < cleaned.length; i++) {
       final cu = cleaned.codeUnitAt(i);
@@ -307,6 +307,6 @@ class TextEncodingHelper {
     }
     cleaned = sb.toString();
 
-    return korjaaMerkistovirheet(cleaned);
+    return fixEncodingErrors(cleaned);
   }
 }

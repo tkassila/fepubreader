@@ -27,9 +27,9 @@ class _SearchControlItem {
   }
 }
 
-/// Kirjahyllyn erillinen moniehdollinen metatietohakusivu.
-/// Palauttaa [IndexedBook]-olion `Navigator.pop(context, kirja)` -kutsulla,
-/// kun käyttäjä avaa kirjan pitkällä painalluksella lukemista varten.
+/// Separate multi-criterion metadata search page for the bookshelf.
+/// Returns an [IndexedBook] via `Navigator.pop(context, book)`
+/// when the user opens a book with a long press for reading.
 class BookSearchPage extends StatefulWidget {
   final List<IndexedBook> kirjat;
   final List<String> kaikkiKokoelmat;
@@ -49,79 +49,79 @@ class BookSearchPage extends StatefulWidget {
 }
 
 class _BookSearchPageState extends State<BookSearchPage> {
-  final List<_SearchControlItem> _kontrollit = [];
+  final List<_SearchControlItem> _controls = [];
   int _nextControlId = 1;
   bool _caseSensitive = false;
 
-  late List<IndexedBook> _kaikkiKirjat;
-  bool _hakuSuoritettu = false;
-  bool _ladattuTallennetutEhdot = false;
-  List<IndexedBook> _tulokset = [];
+  late List<IndexedBook> _allBooks;
+  bool _searchPerformed = false;
+  bool _loadedSavedCriteria = false;
+  List<IndexedBook> _results = [];
   String? _expandedBookPath;
 
   @override
   void initState() {
     super.initState();
-    _kaikkiKirjat = List<IndexedBook>.from(widget.kirjat);
-    _alustaHakutila();
+    _allBooks = List<IndexedBook>.from(widget.kirjat);
+    _initSearchState();
   }
 
-  Future<void> _alustaHakutila() async {
-    // 1. Jos istunnossa on edellinen haku ja tulokset (esim. palattu lukemasta kirjaa),
-    // palautetaan molemmat heti kunnes uusi haku tehdään.
-    final istunto = BookSearchService.haeIstunnosta(_kaikkiKirjat);
-    if (istunto != null && istunto.ehdot.isNotEmpty) {
+  Future<void> _initSearchState() async {
+    // 1. If the session holds a previous search and results (e.g. returned from reading a book),
+    // restore both immediately until a new search is performed.
+    final session = BookSearchService.loadFromSession(_allBooks);
+    if (session != null && session.ehdot.isNotEmpty) {
       setState(() {
-        _korvaaKontrollit(istunto.ehdot);
-        _caseSensitive = istunto.caseSensitive;
-        _tulokset = istunto.tulokset;
-        _hakuSuoritettu = true;
-        _ladattuTallennetutEhdot = false;
+        _replaceControls(session.ehdot);
+        _caseSensitive = session.caseSensitive;
+        _results = session.tulokset;
+        _searchPerformed = true;
+        _loadedSavedCriteria = false;
       });
       return;
     }
 
-    // Alustetaan heti vähintään yksi hakukontrolli, jotta sivu on välittömästi käyttövalmis
-    _kontrollit.add(
+    // Initialize at least one search control immediately so the page is ready to use
+    _controls.add(
       _SearchControlItem(
         id: _nextControlId++,
         field: BookMetaField.title,
       ),
     );
 
-    // 2. Jos istuntotuloksia ei ole (esim. sovellus käynnistetty uudelleen),
-    // ladataan levyltä aiemmat hakuehdot (ilman vanhoja tuloksia).
-    final tallennettu = await BookSearchService.lataaHakuehdotLevylta();
+    // 2. If there are no session results (e.g. app was restarted),
+    // load previous search criteria from disk (without old results).
+    final saved = await BookSearchService.lataaHakuehdotLevylta();
     if (!mounted) return;
-    if (tallennettu != null && tallennettu.ehdot.isNotEmpty) {
+    if (saved != null && saved.ehdot.isNotEmpty) {
       setState(() {
-        _korvaaKontrollit(tallennettu.ehdot);
-        _caseSensitive = tallennettu.caseSensitive;
-        _hakuSuoritettu = false;
-        _tulokset = [];
-        _ladattuTallennetutEhdot =
-            tallennettu.ehdot.any((e) => e.query.trim().isNotEmpty) ||
-                tallennettu.ehdot.length > 1;
+        _replaceControls(saved.ehdot);
+        _caseSensitive = saved.caseSensitive;
+        _searchPerformed = false;
+        _results = [];
+        _loadedSavedCriteria =
+            saved.ehdot.any((e) => e.query.trim().isNotEmpty) ||
+                saved.ehdot.length > 1;
       });
     }
   }
 
-  void _korvaaKontrollit(List<BookSearchCriterion> ehdot) {
-    for (final item in _kontrollit) {
+  void _replaceControls(List<BookSearchCriterion> criteria) {
+    for (final item in _controls) {
       item.dispose();
     }
-    _kontrollit.clear();
-    for (final ehto in ehdot) {
-      _kontrollit.add(
+    _controls.clear();
+    for (final criterion in criteria) {
+      _controls.add(
         _SearchControlItem(
           id: _nextControlId++,
-          field: ehto.field,
-          initialText: ehto.query,
+          field: criterion.field,
+          initialText: criterion.query,
         ),
       );
     }
-    if (_kontrollit.isEmpty) {
-      _kontrollit.add(
+    if (_controls.isEmpty) {
+      _controls.add(
         _SearchControlItem(
           id: _nextControlId++,
           field: BookMetaField.title,
@@ -132,168 +132,168 @@ class _BookSearchPageState extends State<BookSearchPage> {
 
   @override
   void dispose() {
-    for (final item in _kontrollit) {
+    for (final item in _controls) {
       item.dispose();
     }
     super.dispose();
   }
 
-  List<BookSearchCriterion> _nykyisetEhdot() {
-    return _kontrollit.map((item) => item.toCriterion()).toList();
+  List<BookSearchCriterion> _currentCriteria() {
+    return _controls.map((item) => item.toCriterion()).toList();
   }
 
-  void _tallennaEhdotLevylle() {
-    BookSearchService.tallennaHakuehdotLevylle(
-      ehdot: _nykyisetEhdot(),
+  void _saveCriteriaToDisk() {
+    BookSearchService.saveCriteriaToDisk(
+      ehdot: _currentCriteria(),
       caseSensitive: _caseSensitive,
     );
   }
 
-  /// Suorittaa kumulatiivisen haun kaikista kirjahyllyn kirjoista, tallentaa ehdot
-  /// levylle sekä tallentaa ehdot + tulokset istunnon muistiin.
-  void _suoritaHaku({bool piilotaNappaimisto = true}) {
-    if (piilotaNappaimisto) {
+  /// Performs a cumulative search across all books in the bookshelf, saves the criteria
+  /// to disk, and stores criteria + results in session memory.
+  void _performSearch({bool hideKeyboard = true}) {
+    if (hideKeyboard) {
       FocusScope.of(context).unfocus();
     }
-    final ehdot = _nykyisetEhdot();
-    final suodatetut = BookSearchService.suodataKirjat(
-      _kaikkiKirjat,
-      ehdot,
+    final criteria = _currentCriteria();
+    final filtered = BookSearchService.filterBooks(
+      _allBooks,
+      criteria,
       caseSensitive: _caseSensitive,
     );
 
-    BookSearchService.tallennaIstuntoon(
-      ehdot: ehdot,
+    BookSearchService.saveToSession(
+      ehdot: criteria,
       caseSensitive: _caseSensitive,
-      tulokset: suodatetut,
+      tulokset: filtered,
     );
-    BookSearchService.tallennaHakuehdotLevylle(
-      ehdot: ehdot,
+    BookSearchService.saveCriteriaToDisk(
+      ehdot: criteria,
       caseSensitive: _caseSensitive,
     );
 
     setState(() {
-      _tulokset = suodatetut;
-      _hakuSuoritettu = true;
-      _ladattuTallennetutEhdot = false;
+      _results = filtered;
+      _searchPerformed = true;
+      _loadedSavedCriteria = false;
       if (_expandedBookPath != null &&
-          !suodatetut.any((k) => k.path == _expandedBookPath)) {
+          !filtered.any((b) => b.path == _expandedBookPath)) {
         _expandedBookPath = null;
       }
     });
   }
 
-  /// Suorittaa dynaamisen haun välittömästi ehtojen muuttuessa (tekstin muokkaus,
-  /// metatietokentän vaihto, ehtojen lisäys/poisto tai Aa-kytkin) ja tallentaa ehdot levylle.
-  void _paivitaEhtojenMuuttuessa() {
-    _suoritaHaku(piilotaNappaimisto: false);
+  /// Performs a dynamic search immediately when criteria change (text edit,
+  /// metadata field change, adding/removing criteria, or Aa toggle) and saves criteria to disk.
+  void _updateOnCriteriaChange() {
+    _performSearch(hideKeyboard: false);
   }
 
-  void _lisaaHakukontrolli() {
+  void _addSearchControl() {
     setState(() {
-      final uusiKentta = BookSearchService.oletusKenttaIndeksille(_kontrollit.length);
-      _kontrollit.add(
+      final newField = BookSearchService.oletusKenttaIndeksille(_controls.length);
+      _controls.add(
         _SearchControlItem(
           id: _nextControlId++,
-          field: uusiKentta,
+          field: newField,
         ),
       );
     });
-    _paivitaEhtojenMuuttuessa();
+    _updateOnCriteriaChange();
   }
 
-  void _poistaHakukontrolli(int index) {
-    // Ensimmäistä hakukontrollia ei voi poistaa
-    if (index <= 0 || index >= _kontrollit.length) return;
+  void _removeSearchControl(int index) {
+    // The first search control cannot be removed
+    if (index <= 0 || index >= _controls.length) return;
     setState(() {
-      final poistettu = _kontrollit.removeAt(index);
-      poistettu.dispose();
+      final removed = _controls.removeAt(index);
+      removed.dispose();
     });
-    _paivitaEhtojenMuuttuessa();
+    _updateOnCriteriaChange();
   }
 
-  void _tyhjennaHakuehdot() {
+  void _clearSearchCriteria() {
     FocusScope.of(context).unfocus();
     setState(() {
-      _korvaaKontrollit([const BookSearchCriterion(field: BookMetaField.title)]);
+      _replaceControls([const BookSearchCriterion(field: BookMetaField.title)]);
       _caseSensitive = false;
-      _hakuSuoritettu = false;
-      _ladattuTallennetutEhdot = false;
-      _tulokset = [];
+      _searchPerformed = false;
+      _loadedSavedCriteria = false;
+      _results = [];
       _expandedBookPath = null;
     });
-    BookSearchService.nollaaIstunto();
-    _tallennaEhdotLevylle();
+    BookSearchService.clearSession();
+    _saveCriteriaToDisk();
   }
 
-  void _avaaKirjaLukemiseen(IndexedBook kirja) {
+  void _openBookForReading(IndexedBook book) {
     HapticFeedback.mediumImpact();
-    // Varmistetaan että nykyinen haku ja tulokset säilyvät istunnossa,
-    // ja palataan kirjahyllyn kautta suoraan kirjan lukuun.
-    BookSearchService.tallennaIstuntoon(
-      ehdot: _nykyisetEhdot(),
+    // Ensure the current search and results remain in session,
+    // and return through the bookshelf directly to reading the book.
+    BookSearchService.saveToSession(
+      ehdot: _currentCriteria(),
       caseSensitive: _caseSensitive,
-      tulokset: _tulokset,
+      tulokset: _results,
     );
-    _tallennaEhdotLevylle();
-    Navigator.pop(context, kirja);
+    _saveCriteriaToDisk();
+    Navigator.pop(context, book);
   }
 
-  List<String> _haeKokoelmatMuokkaukseen() {
+  List<String> _getCollectionsForEdit() {
     final Set<String> all = {...widget.kaikkiKokoelmat};
-    for (final k in _kaikkiKirjat) {
-      all.addAll(k.collections);
+    for (final b in _allBooks) {
+      all.addAll(b.collections);
     }
     final list = all.where((s) => s.trim().isNotEmpty).toList()
       ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     return list;
   }
 
-  Future<void> _muokkaaKirjanTietoja(IndexedBook kirja) async {
-    final bool tallennettu = await BookItemDialogs.naytaMuokkausDialogi(
+  Future<void> _editBookMetadata(IndexedBook book) async {
+    final bool saved = await BookItemDialogs.naytaMuokkausDialogi(
       context,
-      kirja,
-      kaikkiKokoelmat: _haeKokoelmatMuokkaukseen(),
+      book,
+      kaikkiKokoelmat: _getCollectionsForEdit(),
     );
-    if (!tallennettu || !mounted) return;
-    final idx = _kaikkiKirjat.indexWhere((k) => k.path == kirja.path);
+    if (!saved || !mounted) return;
+    final idx = _allBooks.indexWhere((b) => b.path == book.path);
     if (idx != -1) {
-      _kaikkiKirjat[idx] = kirja;
+      _allBooks[idx] = book;
     }
-    widget.onKirjaPaivitetty?.call(kirja);
-    _suoritaHaku(piilotaNappaimisto: false);
+    widget.onKirjaPaivitetty?.call(book);
+    _performSearch(hideKeyboard: false);
   }
 
-  Future<void> _vahvistaJaPoistaKirja(IndexedBook kirja) async {
-    final bool poistettu = await BookItemDialogs.vahvistaJaPoistaKirja(
+  Future<void> _confirmAndDeleteBook(IndexedBook book) async {
+    final bool deleted = await BookItemDialogs.vahvistaJaPoistaKirja(
       context,
-      kirja,
+      book,
     );
-    if (!poistettu || !mounted) return;
+    if (!deleted || !mounted) return;
     setState(() {
-      _kaikkiKirjat.removeWhere((k) => k.path == kirja.path);
-      _tulokset.removeWhere((k) => k.path == kirja.path);
-      if (_expandedBookPath == kirja.path) {
+      _allBooks.removeWhere((b) => b.path == book.path);
+      _results.removeWhere((b) => b.path == book.path);
+      if (_expandedBookPath == book.path) {
         _expandedBookPath = null;
       }
     });
-    BookSearchService.tallennaIstuntoon(
-      ehdot: _nykyisetEhdot(),
+    BookSearchService.saveToSession(
+      ehdot: _currentCriteria(),
       caseSensitive: _caseSensitive,
-      tulokset: _tulokset,
+      tulokset: _results,
     );
-    widget.onKirjaPoistettu?.call(kirja);
+    widget.onKirjaPoistettu?.call(book);
   }
 
-  String _muotoileAikaleima(int timestampMs) {
+  String _formatTimestamp(int timestampMs) {
     if (timestampMs <= 0) return 'Ei vielä luettu';
     final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
     String pad(int n) => n.toString().padLeft(2, '0');
     return '${pad(dt.day)}.${pad(dt.month)}.${dt.year} ${pad(dt.hour)}:${pad(dt.minute)}';
   }
 
-  Widget _rakennaHakukontrolli(int index, _SearchControlItem item) {
-    final bool voiPoistaa = index > 0;
+  Widget _buildSearchControl(int index, _SearchControlItem item) {
+    final bool canRemove = index > 0;
     return Card(
       key: ValueKey('search_control_${item.id}'),
       margin: const EdgeInsets.only(bottom: 8),
@@ -327,18 +327,18 @@ class _BookSearchPageState extends State<BookSearchPage> {
                   ),
                 ),
                 const Spacer(),
-                if (voiPoistaa)
+                if (canRemove)
                   IconButton(
                     icon: const Icon(Icons.remove_circle_outline, color: Colors.redAccent, size: 22),
                     tooltip: 'Poista hakuehto',
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                    onPressed: () => _poistaHakukontrolli(index),
+                    onPressed: () => _removeSearchControl(index),
                   ),
               ],
             ),
             const SizedBox(height: 6),
-            // 1. Ylinnä kontrollissa: tekstikenttä haulle
+            // 1. Top of control: text field for search query
             TextField(
               controller: item.controller,
               textInputAction: TextInputAction.search,
@@ -354,7 +354,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                           setState(() {
                             item.controller.clear();
                           });
-                          _paivitaEhtojenMuuttuessa();
+                          _updateOnCriteriaChange();
                         },
                       )
                     : null,
@@ -365,12 +365,12 @@ class _BookSearchPageState extends State<BookSearchPage> {
               ),
               onChanged: (_) {
                 setState(() {});
-                _paivitaEhtojenMuuttuessa();
+                _updateOnCriteriaChange();
               },
-              onSubmitted: (_) => _suoritaHaku(),
+              onSubmitted: (_) => _performSearch(),
             ),
             const SizedBox(height: 8),
-            // 2. Tekstikentän alapuolella: combo (Dropdown) metatiedon valinnalle
+            // 2. Below the text field: dropdown for selecting the metadata field
             DropdownButtonFormField<BookMetaField>(
               initialValue: item.field,
               isExpanded: true,
@@ -394,12 +394,12 @@ class _BookSearchPageState extends State<BookSearchPage> {
                     ),
                   )
                   .toList(),
-              onChanged: (uusiKentta) {
-                if (uusiKentta == null) return;
+              onChanged: (newField) {
+                if (newField == null) return;
                 setState(() {
-                  item.field = uusiKentta;
+                  item.field = newField;
                 });
-                _paivitaEhtojenMuuttuessa();
+                _updateOnCriteriaChange();
               },
             ),
           ],
@@ -408,8 +408,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
     );
   }
 
-  Widget _rakennaPieniKansikuva(IndexedBook kirja) {
-    final String? cachedThumb = kirja.getCachedThumbnailPath();
+  Widget _buildSmallCover(IndexedBook book) {
+    final String? cachedThumb = book.getCachedThumbnailPath();
     if (cachedThumb != null && File(cachedThumb).existsSync()) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(4),
@@ -418,35 +418,35 @@ class _BookSearchPageState extends State<BookSearchPage> {
           width: 40,
           height: 54,
           fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => _rakennaOletusKuvake(kirja),
+          errorBuilder: (_, _, _) => _buildDefaultIcon(book),
         ),
       );
     }
-    return _rakennaOletusKuvake(kirja);
+    return _buildDefaultIcon(book);
   }
 
-  Widget _rakennaOletusKuvake(IndexedBook kirja) {
+  Widget _buildDefaultIcon(IndexedBook book) {
     return Container(
       width: 40,
       height: 54,
       decoration: BoxDecoration(
-        color: kirja.isPdf ? Colors.red.shade50 : Colors.green.shade50,
+        color: book.isPdf ? Colors.red.shade50 : Colors.green.shade50,
         borderRadius: BorderRadius.circular(4),
         border: Border.all(
-          color: kirja.isPdf ? Colors.red.shade200 : Colors.green.shade200,
+          color: book.isPdf ? Colors.red.shade200 : Colors.green.shade200,
         ),
       ),
       child: Center(
         child: Icon(
-          kirja.isPdf ? Icons.picture_as_pdf : Icons.menu_book,
+          book.isPdf ? Icons.picture_as_pdf : Icons.menu_book,
           size: 22,
-          color: kirja.isPdf ? Colors.red.shade700 : Colors.green.shade700,
+          color: book.isPdf ? Colors.red.shade700 : Colors.green.shade700,
         ),
       ),
     );
   }
 
-  Widget _rakennaMetatietoRivi(String otsikko, String arvo) {
+  Widget _buildMetadataRow(String label, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2.5),
       child: Row(
@@ -455,7 +455,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
           SizedBox(
             width: 112,
             child: Text(
-              '$otsikko:',
+              '$label:',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
@@ -465,7 +465,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
           ),
           Expanded(
             child: SelectableText(
-              arvo.isNotEmpty ? arvo : '—',
+              value.isNotEmpty ? value : '—',
               style: const TextStyle(fontSize: 12.5, color: Colors.black87),
             ),
           ),
@@ -474,20 +474,20 @@ class _BookSearchPageState extends State<BookSearchPage> {
     );
   }
 
-  Widget _rakennaMetatietoPaneeli(IndexedBook kirja) {
-    final String sarjaTeksti = kirja.series.isNotEmpty
-        ? (kirja.seriesNumber.isNotEmpty
-            ? '${kirja.series} (#${kirja.seriesNumber})'
-            : kirja.series)
+  Widget _buildMetadataPanel(IndexedBook book) {
+    final String seriesText = book.series.isNotEmpty
+        ? (book.seriesNumber.isNotEmpty
+            ? '${book.series} (#${book.seriesNumber})'
+            : book.series)
         : '—';
-    final String julkaisuTeksti = [
-      if (kirja.publishYear > 0) kirja.publishYear.toString(),
-      if (kirja.publishDateText.isNotEmpty &&
-          kirja.publishDateText != 'Tuntematon' &&
-          kirja.publishDateText != kirja.publishYear.toString())
-        kirja.publishDateText,
+    final String publishText = [
+      if (book.publishYear > 0) book.publishYear.toString(),
+      if (book.publishDateText.isNotEmpty &&
+          book.publishDateText != 'Tuntematon' &&
+          book.publishDateText != book.publishYear.toString())
+        book.publishDateText,
     ].join(' • ');
-    final String tiedostoNimi = BookStorageService.puraTiedostonimi(kirja.path);
+    final String fileName = BookStorageService.extractFileName(book.path);
 
     return Container(
       width: double.infinity,
@@ -502,38 +502,38 @@ class _BookSearchPageState extends State<BookSearchPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _rakennaMetatietoRivi('Nimike', kirja.title),
-          _rakennaMetatietoRivi('Kirjailija', kirja.author),
-          _rakennaMetatietoRivi('Kustantaja', kirja.publisher),
-          _rakennaMetatietoRivi('Sarja', sarjaTeksti),
-          _rakennaMetatietoRivi(
+          _buildMetadataRow('Nimike', book.title),
+          _buildMetadataRow('Kirjailija', book.author),
+          _buildMetadataRow('Kustantaja', book.publisher),
+          _buildMetadataRow('Sarja', seriesText),
+          _buildMetadataRow(
             'Julkaisu',
-            julkaisuTeksti.isNotEmpty ? julkaisuTeksti : 'Tuntematon',
+            publishText.isNotEmpty ? publishText : 'Tuntematon',
           ),
-          _rakennaMetatietoRivi(
+          _buildMetadataRow(
             'Tagit / Aiheet',
-            kirja.tags.isNotEmpty ? kirja.tags.join(', ') : '—',
+            book.tags.isNotEmpty ? book.tags.join(', ') : '—',
           ),
-          if (kirja.description.isNotEmpty)
-            _rakennaMetatietoRivi('Kuvaus', kirja.description),
-          if (kirja.languages.isNotEmpty)
-            _rakennaMetatietoRivi('Kieli', kirja.languages.join(', ')),
-          if (kirja.isbn.isNotEmpty)
-            _rakennaMetatietoRivi('ISBN', kirja.isbn),
-          if (kirja.rating != null)
-            _rakennaMetatietoRivi('Arvosana', '${kirja.rating} / 5'),
-          _rakennaMetatietoRivi(
+          if (book.description.isNotEmpty)
+            _buildMetadataRow('Kuvaus', book.description),
+          if (book.languages.isNotEmpty)
+            _buildMetadataRow('Kieli', book.languages.join(', ')),
+          if (book.isbn.isNotEmpty)
+            _buildMetadataRow('ISBN', book.isbn),
+          if (book.rating != null)
+            _buildMetadataRow('Arvosana', '${book.rating} / 5'),
+          _buildMetadataRow(
             'Metatietolähde',
-            kirja.metadataSource == 'calibre'
+            book.metadataSource == 'calibre'
                 ? 'calibre_metadata.json'
-                : (kirja.metadataSource == 'custom' ? 'Oma muokkaus' : 'Kirjatiedosto'),
+                : (book.metadataSource == 'custom' ? 'Oma muokkaus' : 'Kirjatiedosto'),
           ),
-          _rakennaMetatietoRivi('Tiedostomuoto', kirja.isPdf ? 'PDF' : 'EPUB'),
-          _rakennaMetatietoRivi(
+          _buildMetadataRow('Tiedostomuoto', book.isPdf ? 'PDF' : 'EPUB'),
+          _buildMetadataRow(
             'Lukukohta',
-            'Sivu ${kirja.lastReadPage} (${_muotoileAikaleima(kirja.lastReadTimestamp)})',
+            'Sivu ${book.lastReadPage} (${_formatTimestamp(book.lastReadTimestamp)})',
           ),
-          _rakennaMetatietoRivi('Tiedosto', tiedostoNimi),
+          _buildMetadataRow('Tiedosto', fileName),
           const SizedBox(height: 6),
           Row(
             children: [
@@ -556,45 +556,45 @@ class _BookSearchPageState extends State<BookSearchPage> {
     );
   }
 
-  Widget _rakennaTulosRivi(IndexedBook kirja) {
-    final bool onAvattu = _expandedBookPath == kirja.path;
+  Widget _buildResultRow(IndexedBook book) {
+    final bool isExpanded = _expandedBookPath == book.path;
     return Card(
-      key: ValueKey('search_result_${kirja.path}'),
+      key: ValueKey('search_result_${book.path}'),
       margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      elevation: onAvattu ? 2.5 : 1,
+      elevation: isExpanded ? 2.5 : 1,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
         side: BorderSide(
-          color: onAvattu ? Colors.blueAccent : Colors.grey.shade300,
-          width: onAvattu ? 1.4 : 0.8,
+          color: isExpanded ? Colors.blueAccent : Colors.grey.shade300,
+          width: isExpanded ? 1.4 : 0.8,
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           InkWell(
-            borderRadius: onAvattu
+            borderRadius: isExpanded
                 ? const BorderRadius.vertical(top: Radius.circular(10))
                 : BorderRadius.circular(10),
             onTap: () {
-              // Lyhyt painallus avaa/sulkee kirjan metatiedot valitun rivin alle
+              // Short tap expands/collapses the book metadata below the selected row
               setState(() {
-                _expandedBookPath = onAvattu ? null : kirja.path;
+                _expandedBookPath = isExpanded ? null : book.path;
               });
             },
-            onLongPress: () => _avaaKirjaLukemiseen(kirja),
+            onLongPress: () => _openBookForReading(book),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Row(
                 children: [
-                  _rakennaPieniKansikuva(kirja),
+                  _buildSmallCover(book),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          kirja.title,
+                          book.title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -604,7 +604,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          kirja.author,
+                          book.author,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -612,15 +612,15 @@ class _BookSearchPageState extends State<BookSearchPage> {
                             color: Colors.grey.shade700,
                           ),
                         ),
-                        if (kirja.series.isNotEmpty || kirja.publishYear > 0) ...[
+                        if (book.series.isNotEmpty || book.publishYear > 0) ...[
                           const SizedBox(height: 2),
                           Text(
                             [
-                              if (kirja.series.isNotEmpty)
-                                kirja.seriesNumber.isNotEmpty
-                                    ? '${kirja.series} #${kirja.seriesNumber}'
-                                    : kirja.series,
-                              if (kirja.publishYear > 0) '${kirja.publishYear}',
+                              if (book.series.isNotEmpty)
+                                book.seriesNumber.isNotEmpty
+                                    ? '${book.series} #${book.seriesNumber}'
+                                    : book.series,
+                              if (book.publishYear > 0) '${book.publishYear}',
                             ].join(' • '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -649,7 +649,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                             ),
                             icon: Icon(Icons.edit_outlined, size: 18, color: Colors.blue.shade700),
                             tooltip: 'Muokkaa kirjan metatietoja',
-                            onPressed: () => _muokkaaKirjanTietoja(kirja),
+                            onPressed: () => _editBookMetadata(book),
                           ),
                           const SizedBox(width: 2),
                           IconButton(
@@ -660,7 +660,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                             ),
                             icon: Icon(Icons.delete_outline, size: 18, color: Colors.red.shade400),
                             tooltip: 'Poista kirja laitteelta',
-                            onPressed: () => _vahvistaJaPoistaKirja(kirja),
+                            onPressed: () => _confirmAndDeleteBook(book),
                           ),
                         ],
                       ),
@@ -671,25 +671,25 @@ class _BookSearchPageState extends State<BookSearchPage> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
-                              color: kirja.isPdf ? Colors.red.shade50 : Colors.green.shade50,
+                              color: book.isPdf ? Colors.red.shade50 : Colors.green.shade50,
                               borderRadius: BorderRadius.circular(4),
                               border: Border.all(
-                                color: kirja.isPdf ? Colors.red.shade200 : Colors.green.shade200,
+                                color: book.isPdf ? Colors.red.shade200 : Colors.green.shade200,
                               ),
                             ),
                             child: Text(
-                              kirja.isPdf ? 'PDF' : 'EPUB',
+                              book.isPdf ? 'PDF' : 'EPUB',
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
-                                color: kirja.isPdf ? Colors.red.shade800 : Colors.green.shade800,
+                                color: book.isPdf ? Colors.red.shade800 : Colors.green.shade800,
                               ),
                             ),
                           ),
                           const SizedBox(width: 4),
                           Icon(
-                            onAvattu ? Icons.expand_less : Icons.expand_more,
-                            color: onAvattu ? Colors.blueAccent : Colors.grey.shade600,
+                            isExpanded ? Icons.expand_less : Icons.expand_more,
+                            color: isExpanded ? Colors.blueAccent : Colors.grey.shade600,
                             size: 20,
                           ),
                         ],
@@ -700,7 +700,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
               ),
             ),
           ),
-          if (onAvattu) _rakennaMetatietoPaneeli(kirja),
+          if (isExpanded) _buildMetadataPanel(book),
         ],
       ),
     );
@@ -714,7 +714,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           tooltip: 'Palaa kirjahyllyyn',
           onPressed: () {
-            _tallennaEhdotLevylle();
+            _saveCriteriaToDisk();
             Navigator.pop(context);
           },
         ),
@@ -747,19 +747,19 @@ class _BookSearchPageState extends State<BookSearchPage> {
               setState(() {
                 _caseSensitive = !_caseSensitive;
               });
-              _paivitaEhtojenMuuttuessa();
+              _updateOnCriteriaChange();
             },
           ),
           IconButton(
             icon: const Icon(Icons.clear_all, color: Colors.white),
             tooltip: 'Tyhjennä kaikki hakuehdot',
-            onPressed: _tyhjennaHakuehdot,
+            onPressed: _clearSearchCriteria,
           ),
         ],
       ),
       body: CustomScrollView(
         slivers: [
-          // Yläosa: allekkaiset hakukontrollit + Lisää hakuehto + Hae-nappi
+          // Top section: stacked search controls + Add criterion + Search button
           SliverToBoxAdapter(
             child: Container(
               color: Colors.grey.shade50,
@@ -767,8 +767,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (int i = 0; i < _kontrollit.length; i++)
-                    _rakennaHakukontrolli(i, _kontrollit[i]),
+                  for (int i = 0; i < _controls.length; i++)
+                    _buildSearchControl(i, _controls[i]),
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -781,7 +781,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                             side: BorderSide(color: Colors.blue.shade300),
                             padding: const EdgeInsets.symmetric(vertical: 11),
                           ),
-                          onPressed: _lisaaHakukontrolli,
+                          onPressed: _addSearchControl,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -797,7 +797,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(vertical: 11),
                           ),
-                          onPressed: () => _suoritaHaku(),
+                          onPressed: () => _performSearch(),
                         ),
                       ),
                     ],
@@ -807,7 +807,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
             ),
           ),
 
-          // Infopalkki hakutulosten määrästä ja ohjeesta
+          // Info bar showing result count and hint
           SliverToBoxAdapter(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -821,24 +821,24 @@ class _BookSearchPageState extends State<BookSearchPage> {
               child: Row(
                 children: [
                   Icon(
-                    _hakuSuoritettu ? Icons.library_books : Icons.info_outline,
+                    _searchPerformed ? Icons.library_books : Icons.info_outline,
                     size: 16,
                     color: Colors.blue.shade800,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      _hakuSuoritettu
-                          ? (_tulokset.isEmpty
+                      _searchPerformed
+                          ? (_results.isEmpty
                               ? 'Hakutulokset: 0 / ${widget.kirjat.length} kirjaa'
-                              : 'Hakutulokset: ${_tulokset.length} / ${widget.kirjat.length} kirjaa • Napauta: metatiedot • Pitkä painallus: lue')
-                          : (_ladattuTallennetutEhdot
+                              : 'Hakutulokset: ${_results.length} / ${widget.kirjat.length} kirjaa • Napauta: metatiedot • Pitkä painallus: lue')
+                          : (_loadedSavedCriteria
                               ? 'Aiemmat hakuehdot ladattu — paina Hae hakeaksesi ${widget.kirjat.length} kirjasta.'
                               : 'Syötä hakuehdot tai paina Hae (${widget.kirjat.length} kirjaa kirjahyllyssä).'),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: _hakuSuoritettu && _tulokset.isEmpty
+                        color: _searchPerformed && _results.isEmpty
                             ? Colors.deepOrange.shade800
                             : Colors.blue.shade900,
                       ),
@@ -849,8 +849,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
             ),
           ),
 
-          // Tuloslista tai tyhjän tilan ilmoitus
-          if (!_hakuSuoritettu)
+          // Results list or empty state message
+          if (!_searchPerformed)
             const SliverFillRemaining(
               hasScrollBody: false,
               child: Center(
@@ -871,7 +871,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 ),
               ),
             )
-          else if (_tulokset.isEmpty)
+          else if (_results.isEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
@@ -898,8 +898,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
               padding: const EdgeInsets.only(top: 6, bottom: 24),
               sliver: SliverList(
                 delegate: SliverChildBuilderDelegate(
-                  (context, index) => _rakennaTulosRivi(_tulokset[index]),
-                  childCount: _tulokset.length,
+                  (context, index) => _buildResultRow(_results[index]),
+                  childCount: _results.length,
                 ),
               ),
             ),

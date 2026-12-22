@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
 
-/// PDFBox- ja juniversalchardet-kyselyn tulosluokka.
+/// Result object for PDFBox and juniversalchardet metadata queries.
 class PdfMetadataResult {
   final bool success;
   final String title;
@@ -51,14 +51,14 @@ class PdfMetadataResult {
   }
 }
 
-/// Kanava Android-puolen PDFBox- ja juniversalchardet-metatiedon erikoiskyselyyn.
+/// Platform channel for Android-side PDFBox and juniversalchardet metadata extraction.
 class PdfMetadataChannel {
   static const MethodChannel _channel =
       MethodChannel('com.metait.fepubreader/pdf_metadata');
 
-  /// Suorittaa PDFBox- ja juniversalchardet-metatiedon erikoiskyselyn.
-  /// Lukee raakatavut suoraan COSDictionarysta, tunnistaa merkistön juniversalchardetilla
-  /// ja haluttaessa tallentaa korjatut kentät takaisin PDF-tiedostoon standardissa UTF-16BE -muodossa.
+  /// Runs the PDFBox and juniversalchardet metadata extraction query.
+  /// Reads raw bytes directly from COSDictionary, detects the charset with juniversalchardet,
+  /// and optionally saves corrected fields back to the PDF in standard UTF-16BE format.
   static Future<PdfMetadataResult?> extractPdfMetadata(
     String filePath, {
     bool saveBackToPdf = true,

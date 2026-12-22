@@ -3,9 +3,9 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Sovelluksen käyttöliittymän ja ohjeen (Help) kielipalvelu.
-/// Tukee automaattista järjestelmäkielen tunnistusta (`auto`) sekä kieliä:
-/// suomi (`fi`), englanti (`en`), saksa (`de`), ranska (`fr`), ruotsi (`sv`) ja espanja (`es`).
+/// Language service for the application UI and Help guide.
+/// Supports automatic system language detection (`auto`) and languages:
+/// Finnish (`fi`), English (`en`), German (`de`), French (`fr`), Swedish (`sv`), and Spanish (`es`).
 class AppLocaleService {
   static const String _prefKey = 'app_language_code';
 
@@ -27,22 +27,22 @@ class AppLocaleService {
     'es': 'Español',
   };
 
-  /// Käyttäjän valitsema kielikoodi: `'auto'` tai yksi [supportedLanguages]-koodeista.
+  /// User-selected language code: `'auto'` or one of [supportedLanguages].
   static final ValueNotifier<String> selectedCodeNotifier =
       ValueNotifier<String>('auto');
 
-  /// Todellinen aktiivinen kielikoodi (`fi`, `en`, `de`, `fr`, `sv` tai `es`).
+  /// Actual active language code (`fi`, `en`, `de`, `fr`, `sv`, or `es`).
   static final ValueNotifier<String> effectiveLangNotifier =
       ValueNotifier<String>(resolveSystemLanguage());
 
-  /// MaterialAppin käyttämä reaktiivinen Locale.
+  /// Reactive Locale used by MaterialApp.
   static final ValueNotifier<Locale> localeNotifier =
       ValueNotifier<Locale>(Locale(effectiveLangNotifier.value));
 
   static String get selectedCode => selectedCodeNotifier.value;
   static String get lang => effectiveLangNotifier.value;
 
-  /// Ratkaisee laitteen/järjestelmän kielen tuettujen kielten joukosta.
+  /// Resolves the device/system language from the supported languages.
   static String resolveSystemLanguage([Locale? systemLocale]) {
     final code = (systemLocale ?? PlatformDispatcher.instance.locale)
         .languageCode
@@ -53,28 +53,28 @@ class AppLocaleService {
     return 'en';
   }
 
-  /// Alustaa kielivalinnan `SharedPreferences`-muistista sovelluksen käynnistyessä.
-  static Future<void> alusta() async {
+  /// Initializes the language selection from `SharedPreferences` at app startup.
+  static Future<void> initialize() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getString(_prefKey) ?? 'auto';
-      _sovellaKoodi(saved);
+      _applyCode(saved);
     } catch (_) {
-      _sovellaKoodi('auto');
+      _applyCode('auto');
     }
   }
 
-  /// Asettaa käyttäjän valitseman kielen (`'auto'` tai tuettu kielikoodi)
-  /// ja päivittää koko käyttöliittymän sekä ohjeen välittömästi.
-  static Future<void> asetaKieli(String code) async {
-    _sovellaKoodi(code);
+  /// Sets the user-selected language (`'auto'` or a supported language code)
+  /// and immediately updates the entire UI and help guide.
+  static Future<void> setLanguage(String code) async {
+    _applyCode(code);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefKey, selectedCodeNotifier.value);
     } catch (_) {}
   }
 
-  static void _sovellaKoodi(String rawCode) {
+  static void _applyCode(String rawCode) {
     final normalized = rawCode.trim().toLowerCase();
     final String selected =
         (normalized == 'auto' || supportedLanguages.contains(normalized))
@@ -88,15 +88,15 @@ class AppLocaleService {
     localeNotifier.value = Locale(effective);
   }
 
-  /// Palauttaa kielikoodille lokalisoidun tekstin annetulla avaimella.
+  /// Returns the localized text for the given key and language code.
   static String t(String key, [String? overrideLang]) {
     final l = overrideLang ?? effectiveLangNotifier.value;
     final table = _translations[l] ?? _translations['en']!;
     return table[key] ?? _translations['fi']![key] ?? key;
   }
 
-  /// Palauttaa näytettävän nimen kielivalitsimen vaihtoehdolle.
-  static String valikonKielinimi(String code, [String? overrideLang]) {
+  /// Returns the display name for a language selector option.
+  static String menuLanguageName(String code, [String? overrideLang]) {
     if (code == 'auto') {
       final sys = resolveSystemLanguage();
       final sysName = nativeLanguageNames[sys] ?? sys;

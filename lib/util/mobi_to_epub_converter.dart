@@ -5,7 +5,7 @@ import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'text_encoding_helper.dart';
 
-/// MOBI-kirjasta puretut metatiedot
+/// Metadata extracted from a MOBI book
 class MobiMetadata {
   final String title;
   final String author;
@@ -26,7 +26,7 @@ class MobiMetadata {
   });
 }
 
-/// Purettu kuva MOBI-tiedostosta
+/// Image extracted from a MOBI file
 class _MobiImage {
   final Uint8List bytes;
   final String mimeType;
@@ -41,7 +41,7 @@ class _MobiImage {
   });
 }
 
-/// Palm Database (PDB) -tietueen osoitetiedot
+/// Palm Database (PDB) record address info
 class _PdbRecord {
   final int offset;
   final int attributes;
@@ -50,26 +50,26 @@ class _PdbRecord {
   _PdbRecord(this.offset, this.attributes, this.uniqueId);
 }
 
-/// Muuntaa DRM-vapaat .mobi / .prc -e-kirjat standardeiksi .epub-tiedostoiksi puhtaalla Dartilla.
+/// Converts DRM-free .mobi / .prc e-books into standard .epub files in pure Dart.
 class MobiToEpubConverter {
   MobiToEpubConverter._();
 
-  /// Tarkistaa onko tiedosto .mobi / .prc / .azw
-  static bool onkoMobiTiedosto(String tiedostoPolku) {
+  /// Checks whether the file is .mobi / .prc / .azw
+  static bool isMobiFile(String tiedostoPolku) {
     final ext = p.extension(tiedostoPolku).toLowerCase();
     return ext == '.mobi' || ext == '.prc' || ext == '.azw';
   }
 
-  /// Lukee vain metatiedot ja kansikuvan MOBI-tiedostosta nopeasti ilman koko kirjan muuntamista.
-  static Future<MobiMetadata> lueMetatiedot(File mobiTiedosto) async {
+  /// Quickly reads only metadata and cover image from a MOBI file without converting the whole book.
+  static Future<MobiMetadata> readMetadata(File mobiTiedosto) async {
     final bytes = await mobiTiedosto.readAsBytes();
-    return _puraMetatiedot(bytes, p.basenameWithoutExtension(mobiTiedosto.path));
+    return _extractMetadata(bytes, p.basenameWithoutExtension(mobiTiedosto.path));
   }
 
-  /// Muuntaa .mobi-tiedoston .epub-tiedostoksi.
-  /// Jos [kohdeEpubPolku] ei ole annettu, luo saman nimisen .epub-tiedoston samaan kansioon.
-  /// Palauttaa luodun EPUB-tiedoston File-olion.
-  static Future<File> muunnaEpubiksi(
+  /// Converts a .mobi file into an .epub file.
+  /// If [kohdeEpubPolku] is not provided, creates an .epub file with the same name in the same folder.
+  /// Returns the created EPUB File object.
+  static Future<File> convertToEpub(
     File mobiTiedosto, {
     String? kohdeEpubPolku,
     void Function(String vaihe, double edistys)? onProgress,
@@ -81,7 +81,7 @@ class MobiToEpubConverter {
     final bytes = await mobiTiedosto.readAsBytes();
 
     onProgress?.call('Puretaan metatiedot ja teksti...', 0.3);
-    final epubBytes = await konvertoiMobiBytesEpubiksi(
+    final epubBytes = await convertMobiBytesToEpub(
       bytes,
       fallbackNimi: fallbackNimi,
       onProgress: onProgress,
@@ -95,8 +95,8 @@ class MobiToEpubConverter {
     return epubTiedosto;
   }
 
-  /// Pääkonversio tavuista EPUB-tavuiksi
-  static Future<Uint8List> konvertoiMobiBytesEpubiksi(
+  /// Main conversion from bytes to EPUB bytes
+  static Future<Uint8List> convertMobiBytesToEpub(
     Uint8List mobiBytes, {
     String fallbackNimi = 'Kirja',
     void Function(String vaihe, double edistys)? onProgress,
@@ -106,7 +106,7 @@ class MobiToEpubConverter {
       throw const FormatException('Tiedosto on liian lyhyt ollakseen kelvollinen MOBI/PDB-tiedosto');
     }
 
-    // 1. Luetaan Palm Database (PDB) otsikko
+    // 1. Read Palm Database (PDB) header
     final int numRecords = data.getUint16(76, Endian.big);
     if (numRecords == 0 || mobiBytes.length < 78 + numRecords * 8) {
       throw const FormatException('MOBI-tiedoston tietuelista on korruptoitunut');
@@ -123,8 +123,8 @@ class MobiToEpubConverter {
       records.add(_PdbRecord(offset, attr, uid));
     }
 
-    // 2. Puretaan Record 0 (PalmDOC ja MOBI Header)
-    final Uint8List record0 = _haeTietue(mobiBytes, records, 0);
+    // 2. Parse Record 0 (PalmDOC and MOBI Header)
+    final Uint8List record0 = _getRecord(mobiBytes, records, 0);
     if (record0.length < 16) {
       throw const FormatException('Record 0 on liian lyhyt');
     }
@@ -142,8 +142,8 @@ class MobiToEpubConverter {
       );
     }
 
-    // Tarkistetaan MOBI-otsikko (alkaa offsetistä 16)
-    int textEncoding = 1252; // Oletus cp1252
+    // Check MOBI header (starts at offset 16)
+    int textEncoding = 1252; // Default cp1252
     int firstImageIndex = numRecords;
     int exthFlags = 0;
     int extraFlags = 0;
@@ -155,7 +155,7 @@ class MobiToEpubConverter {
         record0[17] == 0x4F &&
         record0[18] == 0x42 &&
         record0[19] == 0x49) {
-      // Löytyi "MOBI"
+      // Found "MOBI"
       mobiHeaderLength = r0Data.getUint32(20, Endian.big);
       textEncoding = r0Data.getUint32(28, Endian.big);
 
@@ -178,7 +178,7 @@ class MobiToEpubConverter {
       }
     }
 
-    // 3. Luetaan EXTH-metatiedot
+    // 3. Read EXTH metadata
     String author = 'Tuntematon';
     String publisher = 'Tuntematon';
     String description = '';
@@ -232,29 +232,29 @@ class MobiToEpubConverter {
       }
     }
 
-    mobiTitle = TextEncodingHelper.korjaaMerkistovirheet(mobiTitle);
-    author = TextEncodingHelper.korjaaMerkistovirheet(author);
-    publisher = TextEncodingHelper.korjaaMerkistovirheet(publisher);
+    mobiTitle = TextEncodingHelper.fixEncodingErrors(mobiTitle);
+    author = TextEncodingHelper.fixEncodingErrors(author);
+    publisher = TextEncodingHelper.fixEncodingErrors(publisher);
 
     onProgress?.call('Puretaan kirjan tekstiä ja kuvia...', 0.5);
 
-    // 4. Puretaan tekstisisältö kaikista tekstilohkoista (Record 1 .. recordCount)
+    // 4. Extract text content from all text records (Record 1 .. recordCount)
     final List<int> allTextBytes = [];
     final int safeRecordCount = recordCount < numRecords ? recordCount : numRecords - 1;
 
     for (int r = 1; r <= safeRecordCount; r++) {
-      final Uint8List chunk = _haeTietue(mobiBytes, records, r);
+      final Uint8List chunk = _getRecord(mobiBytes, records, r);
       if (chunk.isEmpty) continue;
 
       if (compression == 1) {
-        // Ei pakkausta
+        // No compression
         allTextBytes.addAll(chunk);
       } else if (compression == 2) {
-        // PalmDOC LZ77 -pakkaus
-        final int trailingBytesCount = _laskeTrailingBytes(chunk, extraFlags);
+        // PalmDOC LZ77 compression
+        final int trailingBytesCount = _countTrailingBytes(chunk, extraFlags);
         final int validLen = chunk.length - trailingBytesCount;
         final Uint8List compressedPart = validLen > 0 ? chunk.sublist(0, validLen) : chunk;
-        final decompressed = _puraPalmDocLz77(compressedPart);
+        final decompressed = _decompressPalmDocLz77(compressedPart);
         allTextBytes.addAll(decompressed);
       } else {
         throw FormatException('Tuntematon pakkausmuoto: $compression (HUFF/CDIC ei tuettu)');
@@ -265,7 +265,7 @@ class MobiToEpubConverter {
       }
     }
 
-    // Rajataan täsmälliseen tekstin pituuteen
+    // Trim to the exact text length
     final int lopullinenPituus = (textLength > 0 && allTextBytes.length > textLength)
         ? textLength
         : allTextBytes.length;
@@ -274,18 +274,18 @@ class MobiToEpubConverter {
     String rawHtml = (textEncoding == 65001)
         ? utf8.decode(textBytes, allowMalformed: true)
         : latin1.decode(textBytes);
-    rawHtml = TextEncodingHelper.korjaaMerkistovirheet(rawHtml);
+    rawHtml = TextEncodingHelper.fixEncodingErrors(rawHtml);
 
-    // 5. Puretaan kuvat tietueista (firstImageIndex .. numRecords - 1)
+    // 5. Extract images from records (firstImageIndex .. numRecords - 1)
     final Map<int, _MobiImage> kuvat = {};
     _MobiImage? kansiKuva;
 
     if (firstImageIndex > 0 && firstImageIndex < numRecords) {
       int imageNumber = 1;
       for (int i = firstImageIndex; i < numRecords; i++) {
-        final Uint8List imgBytes = _haeTietue(mobiBytes, records, i);
+        final Uint8List imgBytes = _getRecord(mobiBytes, records, i);
         if (imgBytes.length > 4) {
-          final String? mime = _tunnistaKuvaMime(imgBytes);
+          final String? mime = _detectImageMime(imgBytes);
           if (mime != null) {
             final ext = mime == 'image/png'
                 ? 'png'
@@ -301,11 +301,11 @@ class MobiToEpubConverter {
             );
             kuvat[i] = mobiImg;
 
-            // Tarkistetaan onko kyseessä kansikuva
+            // Check if this is the cover image
             if (coverOffset != null && i == (firstImageIndex + coverOffset)) {
               kansiKuva = mobiImg;
             } else if (kansiKuva == null && imageNumber == 1) {
-              // Jos kansikuvaa ei ole erikseen merkitty, käytetään ensimmäistä kuvaa
+              // If no cover image is explicitly marked, use the first image
               kansiKuva = mobiImg;
             }
 
@@ -317,29 +317,29 @@ class MobiToEpubConverter {
 
     onProgress?.call('Muotoillaan EPUB-lukukappaleet...', 0.7);
 
-    // 6. Korvataan MOBI-kuvalinkit (<img recindex="1" /> -> <img src="images/image_1.jpg" />)
-    String kasiteltyHtml = _korjaaKuvaTagit(rawHtml, firstImageIndex, kuvat);
+    // 6. Replace MOBI image links (<img recindex="1" /> -> <img src="images/image_1.jpg" />)
+    String kasiteltyHtml = _fixImageTags(rawHtml, firstImageIndex, kuvat);
 
-    // 7. Jaetaan HTML lukukappaleiksi (mbp:pagebreak tai otsikot)
-    final List<String> kappaleet = _jaaKappaleisiin(kasiteltyHtml, mobiTitle);
+    // 7. Split HTML into chapters (mbp:pagebreak or headings)
+    final List<String> kappaleet = _splitIntoChapters(kasiteltyHtml, mobiTitle);
 
     onProgress?.call('Pakataan EPUB-arkistoa...', 0.85);
 
-    // 8. Luodaan standardi EPUB-tiedosto (ZIP-arkisto)
-    return _rakennaEpub(
+    // 8. Build a standard EPUB file (ZIP archive)
+    return _buildEpub(
       title: mobiTitle,
       author: author,
       publisher: publisher,
       description: description,
       publishDate: publishDate,
-      kappaleet: kappaleet,
-      kuvat: kuvat.values.toList(),
-      kansiKuva: kansiKuva,
+      chapters: kappaleet,
+      images: kuvat.values.toList(),
+      coverImage: kansiKuva,
     );
   }
 
-  /// Pura nopeat metatiedot
-  static MobiMetadata _puraMetatiedot(Uint8List mobiBytes, String fallbackNimi) {
+  /// Extract metadata quickly
+  static MobiMetadata _extractMetadata(Uint8List mobiBytes, String fallbackNimi) {
     if (mobiBytes.length < 78) {
       return MobiMetadata(title: fallbackNimi);
     }
@@ -441,7 +441,7 @@ class MobiToEpubConverter {
       }
     }
 
-    // Haetaan kansikuva
+    // Fetch cover image
     Uint8List? coverBytes;
     String coverMime = 'image/jpeg';
     if (coverOffset != null && firstImageIndex > 0) {
@@ -453,7 +453,7 @@ class MobiToEpubConverter {
             : mobiBytes.length;
         if (cOffset < cNext && cNext <= mobiBytes.length) {
           final cBytes = mobiBytes.sublist(cOffset, cNext);
-          final mime = _tunnistaKuvaMime(cBytes);
+          final mime = _detectImageMime(cBytes);
           if (mime != null) {
             coverBytes = cBytes;
             coverMime = mime;
@@ -463,9 +463,9 @@ class MobiToEpubConverter {
     }
 
     return MobiMetadata(
-      title: TextEncodingHelper.korjaaMerkistovirheet(mobiTitle),
-      author: TextEncodingHelper.korjaaMerkistovirheet(author),
-      publisher: TextEncodingHelper.korjaaMerkistovirheet(publisher),
+      title: TextEncodingHelper.fixEncodingErrors(mobiTitle),
+      author: TextEncodingHelper.fixEncodingErrors(author),
+      publisher: TextEncodingHelper.fixEncodingErrors(publisher),
       description: description,
       publishDate: publishDate,
       coverBytes: coverBytes,
@@ -473,8 +473,8 @@ class MobiToEpubConverter {
     );
   }
 
-  /// Noutaa tietueen sisällön
-  static Uint8List _haeTietue(Uint8List mobiBytes, List<_PdbRecord> records, int index) {
+  /// Retrieves a record's contents
+  static Uint8List _getRecord(Uint8List mobiBytes, List<_PdbRecord> records, int index) {
     if (index >= records.length) return Uint8List(0);
     final int start = records[index].offset;
     final int end = (index + 1 < records.length) ? records[index + 1].offset : mobiBytes.length;
@@ -482,8 +482,8 @@ class MobiToEpubConverter {
     return mobiBytes.sublist(start, end);
   }
 
-  /// Laskee poistettavat trailing data -tavut
-  static int _laskeTrailingBytes(Uint8List recordData, int extraFlags) {
+  /// Calculates trailing data bytes to strip
+  static int _countTrailingBytes(Uint8List recordData, int extraFlags) {
     if (extraFlags == 0 || recordData.isEmpty) return 0;
     int pos = recordData.length;
 
@@ -516,26 +516,26 @@ class MobiToEpubConverter {
     return recordData.length - pos;
   }
 
-  /// PalmDOC LZ77 -pakkauksen purkaja
-  static List<int> _puraPalmDocLz77(Uint8List data) {
+  /// PalmDOC LZ77 decompressor
+  static List<int> _decompressPalmDocLz77(Uint8List data) {
     final List<int> out = [];
     int i = 0;
     while (i < data.length) {
       final int b = data[i++];
       if (b >= 1 && b <= 8) {
-        // 1..8 literaalitavua
+        // 1..8 literal bytes
         for (int k = 0; k < b && i < data.length; k++) {
           out.add(data[i++]);
         }
       } else if (b < 128) {
-        // b == 0 tai 9..127: yksi literaalitavu
+        // b == 0 or 9..127: single literal byte
         out.add(b);
       } else if (b >= 192) {
-        // 192..255: välilyönti + merkki
+        // 192..255: space + character
         out.add(32); // ' '
         out.add(b ^ 0x80);
       } else {
-        // 128..191: etäisyys & pituus
+        // 128..191: distance & length
         if (i >= data.length) break;
         final int b2 = data[i++];
         final int distance = ((b & 0x07) << 8) | b2;
@@ -551,8 +551,8 @@ class MobiToEpubConverter {
     return out;
   }
 
-  /// Tunnistaa kuvatiedoston tyypin tiedoston alun perusteella
-  static String? _tunnistaKuvaMime(Uint8List bytes) {
+  /// Detects image MIME type from file magic bytes
+  static String? _detectImageMime(Uint8List bytes) {
     if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
       return 'image/jpeg';
     }
@@ -569,15 +569,15 @@ class MobiToEpubConverter {
     return null;
   }
 
-  /// Korvaa MOBI-kuvatagit standardeiksi HTML-kuvatageiksi
-  static String _korjaaKuvaTagit(String html, int firstImageIndex, Map<int, _MobiImage> kuvat) {
-    // 1. Korvataan <img recindex="1" /> tai <image recindex="0001" />
+  /// Replaces MOBI image tags with standard HTML image tags
+  static String _fixImageTags(String html, int firstImageIndex, Map<int, _MobiImage> images) {
+    // 1. Replace <img recindex="1" /> or <image recindex="0001" />
     final regRecindex = RegExp(r'<(?:img|image)[^>]*recindex="0*([0-9]+)"[^>]*>', caseSensitive: false);
     String result = html.replaceAllMapped(regRecindex, (match) {
       final int? recNo = int.tryParse(match.group(1) ?? '');
       if (recNo != null) {
         final int targetRecord = firstImageIndex + recNo - 1;
-        final img = kuvat[targetRecord];
+        final img = images[targetRecord];
         if (img != null) {
           return '<p style="text-align: center;"><img src="images/${img.filename}" alt="Kuva" /></p>';
         }
@@ -585,18 +585,18 @@ class MobiToEpubConverter {
       return '';
     });
 
-    // 2. Poistetaan mobipocket-erikoistagit kuten <mbp:frameset>
+    // 2. Remove Mobipocket-specific tags such as <mbp:frameset>
     result = result.replaceAll(RegExp(r'</?mbp:[^>]*>', caseSensitive: false), '');
 
     return result;
   }
 
-  /// Jakaa puretun tekstin lukukappaleiksi (chapter_1.xhtml jne.)
-  static List<String> _jaaKappaleisiin(String html, String bookTitle) {
-    // Jaetaan ensisijaisesti sivunvaihtojen perusteella
+  /// Splits extracted text into chapters (chapter_1.xhtml, etc.)
+  static List<String> _splitIntoChapters(String html, String bookTitle) {
+    // Split primarily on page breaks
     List<String> rawParts = html.split(RegExp(r'<mbp:pagebreak\s*/?>|<div\s+class="pagebreak"\s*/?>', caseSensitive: false));
 
-    // Jos sivunvaihtoja ei löytynyt, kokeillaan otsikkotageja <h1> tai <h2>
+    // If no page breaks were found, try heading tags <h1> or <h2>
     if (rawParts.length <= 1) {
       final hSplit = html.split(RegExp(r'(?=<h[12][^>]*>)', caseSensitive: false));
       if (hSplit.length > 1) {
@@ -604,52 +604,52 @@ class MobiToEpubConverter {
       }
     }
 
-    // Jos kyseessä on edelleen yksi jättimäinen teksti (> 40 KB), jaetaan kappaleiden välistä
+    // If it is still one giant block (> 40 KB), split between paragraphs
     if (rawParts.length <= 1 && html.length > 40000) {
       final pSplit = html.split('</p>');
-      List<String> chunkit = [];
+      List<String> chunks = [];
       StringBuffer sb = StringBuffer();
       for (var p in pSplit) {
         sb.write(p);
         sb.write('</p>');
         if (sb.length > 25000) {
-          chunkit.add(sb.toString());
+          chunks.add(sb.toString());
           sb.clear();
         }
       }
-      if (sb.isNotEmpty) chunkit.add(sb.toString());
-      if (chunkit.isNotEmpty) rawParts = chunkit;
+      if (sb.isNotEmpty) chunks.add(sb.toString());
+      if (chunks.isNotEmpty) rawParts = chunks;
     }
 
-    final List<String> validKappaleet = [];
+    final List<String> validChapters = [];
     for (var part in rawParts) {
       final trimmed = part.trim();
       if (trimmed.isNotEmpty) {
-        validKappaleet.add(trimmed);
+        validChapters.add(trimmed);
       }
     }
 
-    if (validKappaleet.isEmpty) {
-      validKappaleet.add('<p>${html.isEmpty ? 'Ei tekstiä' : html}</p>');
+    if (validChapters.isEmpty) {
+      validChapters.add('<p>${html.isEmpty ? 'Ei tekstiä' : html}</p>');
     }
 
-    return validKappaleet;
+    return validChapters;
   }
 
-  /// Kokoaa standardin EPUB (ZIP) -tiedoston
-  static Uint8List _rakennaEpub({
+  /// Assembles a standard EPUB (ZIP) file
+  static Uint8List _buildEpub({
     required String title,
     required String author,
     required String publisher,
     required String description,
     required String publishDate,
-    required List<String> kappaleet,
-    required List<_MobiImage> kuvat,
-    _MobiImage? kansiKuva,
+    required List<String> chapters,
+    required List<_MobiImage> images,
+    _MobiImage? coverImage,
   }) {
     final archive = Archive();
 
-    // 1. mimetype (TÄYTYY OLLA ENSIMMÄINEN JA PAKKAAMATON!)
+    // 1. mimetype (MUST BE FIRST AND UNCOMPRESSED!)
     final mimetypeBytes = utf8.encode('application/epub+zip');
     archive.addFile(ArchiveFile.noCompress('mimetype', mimetypeBytes.length, mimetypeBytes));
 
@@ -663,9 +663,9 @@ class MobiToEpubConverter {
     final containerBytes = utf8.encode(containerXml);
     archive.addFile(ArchiveFile('META-INF/container.xml', containerBytes.length, containerBytes));
 
-    // 3. Lukukappaleet (OEBPS/chapter_1.xhtml jne.)
+    // 3. Chapters (OEBPS/chapter_1.xhtml, etc.)
     final List<String> chapterFiles = [];
-    for (int i = 0; i < kappaleet.length; i++) {
+    for (int i = 0; i < chapters.length; i++) {
       final chapterFileName = 'chapter_${i + 1}.xhtml';
       chapterFiles.add(chapterFileName);
 
@@ -683,7 +683,7 @@ class MobiToEpubConverter {
   </style>
 </head>
 <body>
-  ${kappaleet[i]}
+  ${chapters[i]}
 </body>
 </html>''';
 
@@ -691,8 +691,8 @@ class MobiToEpubConverter {
       archive.addFile(ArchiveFile('OEBPS/$chapterFileName', chBytes.length, chBytes));
     }
 
-    // 4. Kuvat (OEBPS/images/...)
-    for (var img in kuvat) {
+    // 4. Images (OEBPS/images/...)
+    for (var img in images) {
       archive.addFile(ArchiveFile('OEBPS/images/${img.filename}', img.bytes.length, img.bytes));
     }
 
@@ -712,22 +712,22 @@ class MobiToEpubConverter {
     }
     opfBuffer.writeln('    <dc:language>fi</dc:language>');
     opfBuffer.writeln('    <dc:identifier id="BookId">urn:uuid:${DateTime.now().millisecondsSinceEpoch}</dc:identifier>');
-    if (kansiKuva != null) {
+    if (coverImage != null) {
       opfBuffer.writeln('    <meta name="cover" content="cover-image"/>');
     }
     opfBuffer.writeln('  </metadata>');
     opfBuffer.writeln('  <manifest>');
     opfBuffer.writeln('    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>');
 
-    // Manifest: kappaleet
+    // Manifest: chapters
     for (int i = 0; i < chapterFiles.length; i++) {
       opfBuffer.writeln('    <item id="chapter_${i + 1}" href="${chapterFiles[i]}" media-type="application/xhtml+xml"/>');
     }
 
-    // Manifest: kuvat
-    for (int i = 0; i < kuvat.length; i++) {
-      final img = kuvat[i];
-      final isCover = (kansiKuva != null && img.filename == kansiKuva.filename);
+    // Manifest: images
+    for (int i = 0; i < images.length; i++) {
+      final img = images[i];
+      final isCover = (coverImage != null && img.filename == coverImage.filename);
       final id = isCover ? 'cover-image' : 'img_${i + 1}';
       opfBuffer.writeln('    <item id="$id" href="images/${img.filename}" media-type="${img.mimeType}"/>');
     }
@@ -768,7 +768,7 @@ class MobiToEpubConverter {
     final ncxBytes = utf8.encode(ncxBuffer.toString());
     archive.addFile(ArchiveFile('OEBPS/toc.ncx', ncxBytes.length, ncxBytes));
 
-    // Pakataan ZIP
+    // Pack into ZIP
     final zipEncoder = ZipEncoder();
     final List<int> encoded = zipEncoder.encode(archive);
     return Uint8List.fromList(encoded);

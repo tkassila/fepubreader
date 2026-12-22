@@ -4,8 +4,8 @@ import 'package:path/path.dart' as p;
 import 'book_storage_service.dart';
 import 'text_encoding_helper.dart';
 
-/// Yhden kirjan metatiedot `/Books/calibre_metadata.json`-tiedostosta
-/// (esim. ReceiveCalibreBooks schemaVersion 1).
+/// Metadata for a single book from `/Books/calibre_metadata.json`
+/// (e.g., ReceiveCalibreBooks schemaVersion 1).
 class CalibreBookMetadata {
   final String fileName;
   final String format;
@@ -64,8 +64,8 @@ class CalibreBookMetadata {
 
   String get isbn => identifiers['isbn'] ?? identifiers['ISBN'] ?? '';
 
-  /// Muotoilee sarjanumeron siististi (esim. 1.0 -> "1", 2.5 -> "2.5").
-  static String muotoileSarjanumero(dynamic raw) {
+  /// Formats the series index cleanly (e.g., 1.0 -> "1", 2.5 -> "2.5").
+  static String formatSeriesIndex(dynamic raw) {
     if (raw == null) return '';
     if (raw is num) {
       if (raw == raw.roundToDouble()) {
@@ -82,8 +82,8 @@ class CalibreBookMetadata {
     return str;
   }
 
-  /// Siivoaa HTML-tagit ja entiteetit Calibren `description`-kentästä.
-  static String siivoaKuvaus(dynamic raw) {
+  /// Strips HTML tags and entities from Calibre's `description` field.
+  static String cleanDescription(dynamic raw) {
     if (raw == null) return '';
     final str = raw.toString().trim();
     if (str.isEmpty) return '';
@@ -102,11 +102,11 @@ class CalibreBookMetadata {
         .replaceAll(RegExp(r' *\n *'), '\n')
         .replaceAll(RegExp(r'\n{2,}'), '\n')
         .trim();
-    return TextEncodingHelper.korjaaMerkistovirheet(cleaned);
+    return TextEncodingHelper.fixEncodingErrors(cleaned);
   }
 
-  /// Parsii ISO-8601-päivämäärän (esim. "2011-06-15T00:00:00Z") siistiksi tekstiksi ja vuodeksi.
-  static ({String dateText, int year}) parsiJulkaisuaika(dynamic raw) {
+  /// Parses an ISO-8601 date (e.g., "2011-06-15T00:00:00Z") into clean text and year.
+  static ({String dateText, int year}) parsePublishDate(dynamic raw) {
     if (raw == null) return (dateText: 'Tuntematon', year: 0);
     final str = raw.toString().trim();
     if (str.isEmpty) return (dateText: 'Tuntematon', year: 0);
@@ -126,24 +126,24 @@ class CalibreBookMetadata {
     final String fileName =
         (json['fileName'] ?? json['filename'] ?? fallbackFileName ?? '').toString().trim();
     final String rawTitle = (json['title'] ?? '').toString().trim();
-    final String title = TextEncodingHelper.korjaaMerkistovirheet(rawTitle);
+    final String title = TextEncodingHelper.fixEncodingErrors(rawTitle);
 
     final List<String> authors = [];
     final rawAuthors = json['authors'];
     if (rawAuthors is List) {
       for (final a in rawAuthors) {
-        final cleaned = TextEncodingHelper.korjaaMerkistovirheet(a?.toString().trim() ?? '');
+        final cleaned = TextEncodingHelper.fixEncodingErrors(a?.toString().trim() ?? '');
         if (cleaned.isNotEmpty) authors.add(cleaned);
       }
     } else if (json['author'] != null && json['author'].toString().trim().isNotEmpty) {
-      authors.add(TextEncodingHelper.korjaaMerkistovirheet(json['author'].toString().trim()));
+      authors.add(TextEncodingHelper.fixEncodingErrors(json['author'].toString().trim()));
     }
 
     final List<String> tags = [];
     final rawTags = json['tags'];
     if (rawTags is List) {
       for (final t in rawTags) {
-        final cleaned = TextEncodingHelper.korjaaMerkistovirheet(t?.toString().trim() ?? '');
+        final cleaned = TextEncodingHelper.fixEncodingErrors(t?.toString().trim() ?? '');
         if (cleaned.isNotEmpty) tags.add(cleaned);
       }
     }
@@ -171,18 +171,18 @@ class CalibreBookMetadata {
 
     final rawPub = (json['publisher'] ?? '').toString().trim();
     final String publisher = rawPub.isNotEmpty
-        ? TextEncodingHelper.korjaaMerkistovirheet(rawPub)
+        ? TextEncodingHelper.fixEncodingErrors(rawPub)
         : 'Tuntematon';
 
     final rawSeries = (json['series'] ?? '').toString().trim();
     final String series = rawSeries.isNotEmpty
-        ? TextEncodingHelper.korjaaMerkistovirheet(rawSeries)
+        ? TextEncodingHelper.fixEncodingErrors(rawSeries)
         : '';
 
     final String seriesNumber =
-        muotoileSarjanumero(json['seriesIndex'] ?? json['series_index']);
+        formatSeriesIndex(json['seriesIndex'] ?? json['series_index']);
 
-    final pubInfo = parsiJulkaisuaika(json['pubDate'] ?? json['pubdate']);
+    final pubInfo = parsePublishDate(json['pubDate'] ?? json['pubdate']);
 
     final num? rawRating = json['rating'] is num
         ? json['rating'] as num
@@ -203,7 +203,7 @@ class CalibreBookMetadata {
       series: series,
       seriesNumber: seriesNumber,
       tags: tags,
-      description: siivoaKuvaus(json['description'] ?? json['comments']),
+      description: cleanDescription(json['description'] ?? json['comments']),
       publisher: publisher,
       languages: languages,
       publishDateText: pubInfo.dateText,
@@ -217,7 +217,7 @@ class CalibreBookMetadata {
   }
 }
 
-/// Ladattu `/Books/calibre_metadata.json`-luettelo indeksoituna nopeaa hakua varten.
+/// Loaded `/Books/calibre_metadata.json` catalog indexed for fast lookup.
 class CalibreMetadataCatalog {
   final int schemaVersion;
   final String generatedBy;
@@ -241,13 +241,13 @@ class CalibreMetadataCatalog {
 
   bool get isEmpty => byExactFileName.isEmpty;
 
-  /// Etsii kirjatiedostolle vastaavan Calibre-metatietueen 3-portaisella haulla:
-  /// 1) Täsmällinen tiedostonimi (`booksByFileName[fileName]`)
-  /// 2) Kirjainkoosta riippumaton tiedostonimi
-  /// 3) MOBI/PRC -> EPUB -muunnoksen runko-osuma (vain kun kohde on `.epub` ja
-  ///    luettelossa oleva tietue on `.mobi`/`.prc`, jotta eriformaattinen käsin
-  ///    tuotu tiedosto esim. `Kirja.pdf` ei peri `Kirja.epub`-tietueen metatietoja)
-  CalibreBookMetadata? etsiKirjalle(String fileNameOrPath) {
+  /// Looks up the matching Calibre metadata entry for a book file using 3-tier matching:
+  /// 1) Exact filename (`booksByFileName[fileName]`)
+  /// 2) Case-insensitive filename
+  /// 3) MOBI/PRC -> EPUB conversion stem match (only when the target is `.epub` and
+  ///    the catalog entry is `.mobi`/`.prc`, so a manually imported file with a different
+  ///    format such as `Book.pdf` does not inherit `Book.epub` metadata)
+  CalibreBookMetadata? findForBook(String fileNameOrPath) {
     if (fileNameOrPath.trim().isEmpty || byExactFileName.isEmpty) return null;
     final String baseName = fileNameOrPath.contains('/') || fileNameOrPath.contains('\\')
         ? p.basename(fileNameOrPath)
@@ -270,15 +270,15 @@ class CalibreMetadataCatalog {
   }
 }
 
-/// Palvelu `/Books/calibre_metadata.json`-metatietotiedoston lataamiseen ja parsimiseen
-/// sekä suoraluvussa että Android SAF -tilassa.
+/// Service for loading and parsing `/Books/calibre_metadata.json`
+/// in both direct file mode and Android SAF mode.
 class CalibreMetadataService {
   static const String metadataFileName = 'calibre_metadata.json';
 
-  /// Parsii JSON-merkkijonosta [CalibreMetadataCatalog]-luettelon.
-  /// Tukee ensisijaisesti `booksByFileName`-rakennetta (`schemaVersion: 1`)
-  /// sekä varalta taulukkomuotoista `books`-listaa.
-  static CalibreMetadataCatalog? parsiJson(
+  /// Parses a [CalibreMetadataCatalog] from a JSON string.
+  /// Primarily supports the `booksByFileName` structure (`schemaVersion: 1`)
+  /// and falls back to the array-based `books` list.
+  static CalibreMetadataCatalog? parseJson(
     String jsonContent, {
     int sourceModifiedTimestamp = 0,
   }) {
@@ -291,7 +291,7 @@ class CalibreMetadataService {
       final Map<String, CalibreBookMetadata> byLower = {};
       final Map<String, CalibreBookMetadata> byMobiStem = {};
 
-      void lisaaKirja(CalibreBookMetadata meta, {String? mapKey}) {
+      void addBook(CalibreBookMetadata meta, {String? mapKey}) {
         final String keyName = meta.fileName.isNotEmpty ? meta.fileName : (mapKey ?? '');
         if (keyName.isEmpty) return;
         final String baseName = p.basename(keyName);
@@ -318,7 +318,7 @@ class CalibreMetadataService {
               mapVal,
               fallbackFileName: key.toString(),
             );
-            lisaaKirja(meta, mapKey: key.toString());
+            addBook(meta, mapKey: key.toString());
           }
         });
       } else if (decoded['books'] is List) {
@@ -326,7 +326,7 @@ class CalibreMetadataService {
           if (item is Map) {
             final mapVal = item.map((k, v) => MapEntry(k.toString(), v));
             final meta = CalibreBookMetadata.fromJson(mapVal);
-            lisaaKirja(meta);
+            addBook(meta);
           }
         }
       }
@@ -342,31 +342,31 @@ class CalibreMetadataService {
         byMobiStem: byMobiStem,
       );
     } catch (e) {
-      debugPrint('Virhe calibre_metadata.json -tiedoston parsimisessa: $e');
+      debugPrint('Error parsing calibre_metadata.json: $e');
       return null;
     }
   }
 
-  /// Lataa `/Books/calibre_metadata.json`-tiedoston hybriditallennuspalvelun kautta
-  /// (toimii sekä suoralle `/Books`-hakemistolle että Android SAF -kansiossa).
-  /// Palauttaa `null`, jos tiedostoa ei ole tai sitä ei voida lukea.
-  static Future<CalibreMetadataCatalog?> lataaKansiosta(String kirjakansioPolku) async {
+  /// Loads `/Books/calibre_metadata.json` via the hybrid storage service
+  /// (works for both a direct `/Books` directory and Android SAF folders).
+  /// Returns `null` if the file does not exist or cannot be read.
+  static Future<CalibreMetadataCatalog?> loadFromFolder(String kirjakansioPolku) async {
     try {
       final storage = BookStorageService.instance;
-      final String? location = await storage.etsiKirjaNimella(
+      final String? location = await storage.findBookByName(
         metadataFileName,
         suoraPolkuOverride: kirjakansioPolku,
       );
       if (location == null || location.isEmpty) return null;
 
-      final int mtime = await storage.haeMuokkausaika(location);
-      final bytes = await storage.lueTavut(location);
+      final int mtime = await storage.getModifiedTime(location);
+      final bytes = await storage.readBytes(location);
       if (bytes.isEmpty) return null;
 
       final String content = utf8.decode(bytes, allowMalformed: true);
-      return parsiJson(content, sourceModifiedTimestamp: mtime);
+      return parseJson(content, sourceModifiedTimestamp: mtime);
     } catch (e) {
-      debugPrint('calibre_metadata.json ei luettavissa: $e');
+      debugPrint('calibre_metadata.json is not readable: $e');
       return null;
     }
   }

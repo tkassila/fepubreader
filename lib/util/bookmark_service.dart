@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crypto/crypto.dart';
 import 'book_storage_service.dart';
 
-/// Korostusvärivaihtoehdot pysyville yliviivauksille ja muistiinpanoille.
+/// Highlight color options for persistent highlights and notes.
 const List<({String hex, String label, Color color})> kHighlightColors = [
   (hex: '', label: 'Ei korostusta', color: Color(0xFFCBD5E1)),
   (hex: '#FDE047', label: 'Keltainen', color: Color(0xFFFDE047)),
@@ -14,17 +14,17 @@ const List<({String hex, String label, Color color})> kHighlightColors = [
   (hex: '#FDA4AF', label: 'Pinkki', color: Color(0xFFFDA4AF)),
 ];
 
-/// Yksittäisen dokumentin kirjanmerkki, yliviivaus ja/tai muistiinpano
+/// Bookmark, highlight, and/or note for a single document.
 class BookBookmark {
   final String id;
   final String bookPath;
   String title;
-  final int pageNumber; // PDF: sivunumero (1-alkuinen), EPUB: luvun indeksi + 1
-  final double scrollOffsetRatio; // 0.0 - 1.0 pystysuuntainen sijainti
-  final String selectedText; // Maalattu tekstikohta (jos annettu valinnasta)
-  String note; // Käyttäjän oma muistiinpano
-  String colorHex; // Yliviivauksen värikoodi (esim. "#FDE047") tai tyhjä
-  final int createdAt; // Millisekunteina
+  final int pageNumber; // PDF: page number (1-based), EPUB: chapter index + 1
+  final double scrollOffsetRatio; // 0.0 - 1.0 vertical position
+  final String selectedText; // Selected text excerpt (if created from a selection)
+  String note; // User's own note
+  String colorHex; // Highlight color hex code (e.g. "#FDE047") or empty
+  final int createdAt; // Timestamp in milliseconds
 
   BookBookmark({
     required this.id,
@@ -73,7 +73,7 @@ class BookBookmark {
   );
 }
 
-/// Dialogista palautettavat kirjanmerkin/yliviivauksen/muistiinpanon tiedot
+/// Bookmark/highlight/note details returned from the dialog.
 class BookmarkDraft {
   final String title;
   final String note;
@@ -86,44 +86,44 @@ class BookmarkDraft {
   });
 }
 
-/// Dokumenttikohtaisten kirjanmerkkien hallintapalvelu
+/// Service for managing per-document bookmarks.
 class BookmarkService {
-  static String _haeAvain(String bookPath) {
-    final canonical = BookStorageService.normalisoiTunniste(bookPath);
+  static String _getKey(String bookPath) {
+    final canonical = BookStorageService.normalizeIdentifier(bookPath);
     final hash = md5.convert(utf8.encode(canonical)).toString();
     return 'bookmarks_$hash';
   }
 
-  /// Hakee kaikki tietyn kirjan kirjanmerkit
+  /// Retrieves all bookmarks for the given book.
   static Future<List<BookBookmark>> haeKirjanmerkit(String bookPath) async {
     final prefs = await SharedPreferences.getInstance();
-    final jsonStr = prefs.getString(_haeAvain(bookPath));
+    final jsonStr = prefs.getString(_getKey(bookPath));
     if (jsonStr == null || jsonStr.isEmpty) return [];
 
     try {
       final List<dynamic> list = jsonDecode(jsonStr);
-      final merkit = list.map((item) => BookBookmark.fromJson(item)).toList();
-      // Järjestetään sivun ja luontiajan mukaan
-      merkit.sort((a, b) {
+      final bookmarks = list.map((item) => BookBookmark.fromJson(item)).toList();
+      // Sort by page number and scroll position
+      bookmarks.sort((a, b) {
         final cmpPage = a.pageNumber.compareTo(b.pageNumber);
         if (cmpPage != 0) return cmpPage;
         return a.scrollOffsetRatio.compareTo(b.scrollOffsetRatio);
       });
-      return merkit;
+      return bookmarks;
     } catch (_) {
       return [];
     }
   }
 
-  /// Tallentaa kirjanmerkkilistan
-  static Future<void> tallennaKirjanmerkit(String bookPath, List<BookBookmark> merkit) async {
+  /// Saves the list of bookmarks.
+  static Future<void> saveBookmarks(String bookPath, List<BookBookmark> merkit) async {
     final prefs = await SharedPreferences.getInstance();
     final jsonStr = jsonEncode(merkit.map((m) => m.toJson()).toList());
-    await prefs.setString(_haeAvain(bookPath), jsonStr);
+    await prefs.setString(_getKey(bookPath), jsonStr);
   }
 
-  /// Lisää uuden kirjanmerkin / yliviivauksen / muistiinpanon ja palauttaa sen
-  static Future<BookBookmark> lisaaKirjanmerkki({
+  /// Adds a new bookmark / highlight / note and returns it.
+  static Future<BookBookmark> addBookmark({
     required String bookPath,
     required String title,
     required int pageNumber,
@@ -132,9 +132,9 @@ class BookmarkService {
     String note = '',
     String colorHex = '',
   }) async {
-    final merkit = await haeKirjanmerkit(bookPath);
-    final uusi = BookBookmark(
-      id: '${DateTime.now().millisecondsSinceEpoch}_${merkit.length}',
+    final bookmarks = await haeKirjanmerkit(bookPath);
+    final created = BookBookmark(
+      id: '${DateTime.now().millisecondsSinceEpoch}_${bookmarks.length}',
       bookPath: bookPath,
       title: title.trim().isEmpty ? 'Sivu $pageNumber' : title.trim(),
       pageNumber: pageNumber,
@@ -144,28 +144,28 @@ class BookmarkService {
       colorHex: colorHex.trim(),
       createdAt: DateTime.now().millisecondsSinceEpoch,
     );
-    merkit.add(uusi);
-    await tallennaKirjanmerkit(bookPath, merkit);
-    return uusi;
+    bookmarks.add(created);
+    await saveBookmarks(bookPath, bookmarks);
+    return created;
   }
 
-  /// Poistaa kirjanmerkin
-  static Future<void> poistaKirjanmerkki(String bookPath, String id) async {
-    final merkit = await haeKirjanmerkit(bookPath);
-    merkit.removeWhere((m) => m.id == id);
-    await tallennaKirjanmerkit(bookPath, merkit);
+  /// Deletes a bookmark.
+  static Future<void> deleteBookmark(String bookPath, String id) async {
+    final bookmarks = await haeKirjanmerkit(bookPath);
+    bookmarks.removeWhere((m) => m.id == id);
+    await saveBookmarks(bookPath, bookmarks);
   }
 
-  /// Päivittää kirjanmerkin nimen, muistiinpanon ja korostusvärin
-  static Future<void> paivitaKirjanmerkki(
+  /// Updates a bookmark's title, note, and highlight color.
+  static Future<void> updateBookmark(
     String bookPath,
     String id, {
     required String uusiNimi,
     String? uusiMuistiinpano,
     String? uusiVariHex,
   }) async {
-    final merkit = await haeKirjanmerkit(bookPath);
-    for (var m in merkit) {
+    final bookmarks = await haeKirjanmerkit(bookPath);
+    for (var m in bookmarks) {
       if (m.id == id) {
         m.title = uusiNimi.trim().isEmpty ? 'Sivu ${m.pageNumber}' : uusiNimi.trim();
         if (uusiMuistiinpano != null) m.note = uusiMuistiinpano.trim();
@@ -173,17 +173,17 @@ class BookmarkService {
         break;
       }
     }
-    await tallennaKirjanmerkit(bookPath, merkit);
+    await saveBookmarks(bookPath, bookmarks);
   }
 
-  /// Päivittää kirjanmerkin nimen (taaksepäin yhteensopiva apumetodi)
-  static Future<void> paivitaNimi(String bookPath, String id, String uusiNimi) async {
-    await paivitaKirjanmerkki(bookPath, id, uusiNimi: uusiNimi);
+  /// Updates a bookmark's title (backward-compatible helper method).
+  static Future<void> updateTitle(String bookPath, String id, String uusiNimi) async {
+    await updateBookmark(bookPath, id, uusiNimi: uusiNimi);
   }
 
-  /// Muodostaa kirjan kaikista kirjanmerkeistä, yliviivauksista ja muistiinpanoista
-  /// siistin Markdown-dokumentin vientiä varten.
-  static String muodostaMarkdownVienti({
+  /// Formats all bookmarks, highlights, and notes of a book into a clean
+  /// Markdown document for export.
+  static String formatMarkdownExport({
     required String kirjanOtsikko,
     required List<BookBookmark> merkit,
   }) {
@@ -205,8 +205,8 @@ class BookmarkService {
     return buf.toString().trimRight();
   }
 
-  /// Avaa nimeämis-, värikorostus- ja muistiinpanodialogin
-  static Future<BookmarkDraft?> kysyKirjanmerkinTiedot(
+  /// Opens the dialog for naming, highlight color, and note entry.
+  static Future<BookmarkDraft?> promptBookmarkDetails(
     BuildContext context, {
     String? oletusNimi,
     String? valittuTeksti,
@@ -387,14 +387,14 @@ class BookmarkService {
     );
   }
 
-  /// Taaksepäin yhteensopiva apumetodi pelkän nimen kysymiseen
-  static Future<String?> kysyKirjanmerkinNimi(
+  /// Backward-compatible helper method for prompting just the bookmark title.
+  static Future<String?> promptBookmarkTitle(
     BuildContext context, {
     String? oletusNimi,
     String? valittuTeksti,
     int? sivuNumero,
   }) async {
-    final draft = await kysyKirjanmerkinTiedot(
+    final draft = await promptBookmarkDetails(
       context,
       oletusNimi: oletusNimi,
       valittuTeksti: valittuTeksti,
@@ -403,8 +403,8 @@ class BookmarkService {
     return draft?.title;
   }
 
-  /// Avaa kirjanmerkkien, yliviivausten ja muistiinpanojen hallintaikkunan
-  static Future<void> avaaKirjanmerkitSheet(
+  /// Opens the bottom sheet for managing bookmarks, highlights, and notes.
+  static Future<void> openBookmarksSheet(
     BuildContext context, {
     required String bookPath,
     String bookTitle = '',
@@ -418,7 +418,7 @@ class BookmarkService {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (sheetCtx) => _KirjanmerkitModalSheet(
+      builder: (sheetCtx) => _BookmarksModalSheet(
         bookPath: bookPath,
         bookTitle: bookTitle,
         nykyinenSivu: nykyinenSivu,
@@ -431,7 +431,7 @@ class BookmarkService {
   }
 }
 
-class _KirjanmerkitModalSheet extends StatefulWidget {
+class _BookmarksModalSheet extends StatefulWidget {
   final String bookPath;
   final String bookTitle;
   final int nykyinenSivu;
@@ -440,7 +440,7 @@ class _KirjanmerkitModalSheet extends StatefulWidget {
   final Future<void> Function() onLisaaUusi;
   final VoidCallback? onMuuttunut;
 
-  const _KirjanmerkitModalSheet({
+  const _BookmarksModalSheet({
     required this.bookPath,
     this.bookTitle = '',
     required this.nykyinenSivu,
@@ -451,30 +451,30 @@ class _KirjanmerkitModalSheet extends StatefulWidget {
   });
 
   @override
-  State<_KirjanmerkitModalSheet> createState() => _KirjanmerkitModalSheetState();
+  State<_BookmarksModalSheet> createState() => _BookmarksModalSheetState();
 }
 
-class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
-  List<BookBookmark> _merkit = [];
-  bool _ladataan = true;
+class _BookmarksModalSheetState extends State<_BookmarksModalSheet> {
+  List<BookBookmark> _bookmarks = [];
+  bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
-    _lataa();
+    _load();
   }
 
-  Future<void> _lataa() async {
+  Future<void> _load() async {
     final data = await BookmarkService.haeKirjanmerkit(widget.bookPath);
     if (mounted) {
       setState(() {
-        _merkit = data;
-        _ladataan = false;
+        _bookmarks = data;
+        _isLoading = false;
       });
     }
   }
 
-  String _muotoileAika(int ms) {
+  String _formatTime(int ms) {
     if (ms <= 0) return '';
     final dt = DateTime.fromMillisecondsSinceEpoch(ms);
     final pvm = '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year}';
@@ -482,54 +482,54 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
     return '$pvm klo $klo';
   }
 
-  Future<void> _muokkaaNimea(BookBookmark merkki) async {
-    final uusi = await BookmarkService.kysyKirjanmerkinTiedot(
+  Future<void> _editBookmark(BookBookmark bookmark) async {
+    final updated = await BookmarkService.promptBookmarkDetails(
       context,
-      oletusNimi: merkki.title,
-      valittuTeksti: merkki.selectedText.isNotEmpty ? merkki.selectedText : null,
-      sivuNumero: merkki.pageNumber,
-      oletusMuistiinpano: merkki.note,
-      oletusVariHex: merkki.colorHex,
+      oletusNimi: bookmark.title,
+      valittuTeksti: bookmark.selectedText.isNotEmpty ? bookmark.selectedText : null,
+      sivuNumero: bookmark.pageNumber,
+      oletusMuistiinpano: bookmark.note,
+      oletusVariHex: bookmark.colorHex,
     );
-    if (uusi != null) {
-      await BookmarkService.paivitaKirjanmerkki(
+    if (updated != null) {
+      await BookmarkService.updateBookmark(
         widget.bookPath,
-        merkki.id,
-        uusiNimi: uusi.title,
-        uusiMuistiinpano: uusi.note,
-        uusiVariHex: uusi.colorHex,
+        bookmark.id,
+        uusiNimi: updated.title,
+        uusiMuistiinpano: updated.note,
+        uusiVariHex: updated.colorHex,
       );
       widget.onMuuttunut?.call();
-      _lataa();
+      _load();
     }
   }
 
-  Future<void> _vieMarkdown() async {
-    if (_merkit.isEmpty) return;
-    final otsikko = widget.bookTitle.trim().isNotEmpty
+  Future<void> _exportMarkdown() async {
+    if (_bookmarks.isEmpty) return;
+    final title = widget.bookTitle.trim().isNotEmpty
         ? widget.bookTitle.trim()
-        : BookStorageService.puraTiedostonimi(widget.bookPath);
-    final md = BookmarkService.muodostaMarkdownVienti(
-      kirjanOtsikko: otsikko,
-      merkit: _merkit,
+        : BookStorageService.extractFileName(widget.bookPath);
+    final md = BookmarkService.formatMarkdownExport(
+      kirjanOtsikko: title,
+      merkit: _bookmarks,
     );
     await Clipboard.setData(ClipboardData(text: md));
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Muistiinpanot (${_merkit.length} kpl) kopioitu Markdown-muodossa leikepöydälle!'),
+          content: Text('Muistiinpanot (${_bookmarks.length} kpl) kopioitu Markdown-muodossa leikepöydälle!'),
           duration: const Duration(seconds: 3),
         ),
       );
     }
   }
 
-  Future<void> _poista(BookBookmark merkki) async {
-    final vahvista = await showDialog<bool>(
+  Future<void> _delete(BookBookmark bookmark) async {
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Poistetaanko kirjanmerkki?'),
-        content: Text('Haluatko poistaa kirjanmerkin "${merkki.title}"?'),
+        content: Text('Haluatko poistaa kirjanmerkin "${bookmark.title}"?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Peruuta')),
           ElevatedButton(
@@ -541,10 +541,10 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
       ),
     );
 
-    if (vahvista == true) {
-      await BookmarkService.poistaKirjanmerkki(widget.bookPath, merkki.id);
+    if (confirmed == true) {
+      await BookmarkService.deleteBookmark(widget.bookPath, bookmark.id);
       widget.onMuuttunut?.call();
-      _lataa();
+      _load();
     }
   }
 
@@ -561,7 +561,7 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Kahva
+          // Drag handle
           Center(
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 10),
@@ -574,7 +574,7 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
             ),
           ),
 
-          // Otsikko, Markdown-vienti & Lisää-painike
+          // Title, Markdown export & Add button
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4.0),
             child: Row(
@@ -583,16 +583,16 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Merkit & muistiinpanot (${_merkit.length})',
+                    'Merkit & muistiinpanot (${_bookmarks.length})',
                     style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (_merkit.isNotEmpty)
+                if (_bookmarks.isNotEmpty)
                   IconButton(
                     icon: const Icon(Icons.ios_share, size: 20, color: Colors.blueAccent),
                     tooltip: 'Vie Markdown-muistiinpanot leikepöydälle',
-                    onPressed: _vieMarkdown,
+                    onPressed: _exportMarkdown,
                   ),
                 ElevatedButton.icon(
                   icon: const Icon(Icons.add, size: 17),
@@ -612,11 +612,11 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
           ),
           const Divider(),
 
-          // Lista kirjanmerkeistä
+          // List of bookmarks
           Expanded(
-            child: _ladataan
+            child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : _merkit.isEmpty
+                : _bookmarks.isEmpty
                     ? Center(
                         child: Padding(
                           padding: const EdgeInsets.all(24.0),
@@ -640,10 +640,10 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
                         ),
                       )
                     : ListView.separated(
-                        itemCount: _merkit.length,
+                        itemCount: _bookmarks.length,
                         separatorBuilder: (context, index) => const Divider(height: 1),
                         itemBuilder: (context, index) {
-                          final m = _merkit[index];
+                          final m = _bookmarks[index];
                           final isCurrentPage = m.pageNumber == widget.nykyinenSivu;
                           final hlColor = m.highlightColor;
 
@@ -717,7 +717,7 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
                                 ],
                                 const SizedBox(height: 2),
                                 Text(
-                                  _muotoileAika(m.createdAt),
+                                  _formatTime(m.createdAt),
                                   style: TextStyle(fontSize: 10.5, color: Colors.grey[500]),
                                 ),
                               ],
@@ -728,12 +728,12 @@ class _KirjanmerkitModalSheetState extends State<_KirjanmerkitModalSheet> {
                                 IconButton(
                                   icon: const Icon(Icons.edit_outlined, size: 18),
                                   tooltip: 'Muokkaa nimeä',
-                                  onPressed: () => _muokkaaNimea(m),
+                                  onPressed: () => _editBookmark(m),
                                 ),
                                 IconButton(
                                   icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
                                   tooltip: 'Poista kirjanmerkki',
-                                  onPressed: () => _poista(m),
+                                  onPressed: () => _delete(m),
                                 ),
                               ],
                             ),

@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:epub_plus/epub_plus.dart';
 import 'package:fepubreader/util/mobi_to_epub_converter.dart';
 
-/// Luo testikäyttöön pienen PalmDOC LZ77 -pakatun MOBI-binaarin
+/// Creates a small PalmDOC LZ77-compressed MOBI binary for testing
 Uint8List createTestMobiBytes({
   required String title,
   required String author,
@@ -13,7 +13,7 @@ Uint8List createTestMobiBytes({
   final htmlBytes = utf8.encode(htmlContent);
   final uncompressedTextLen = htmlBytes.length;
 
-  // PalmDOC LZ77 kompressio (yksinkertainen literaaleina testiä varten)
+  // PalmDOC LZ77 compression (simple literals for testing)
   final List<int> compressedText = [];
   int idx = 0;
   while (idx < htmlBytes.length) {
@@ -24,7 +24,7 @@ Uint8List createTestMobiBytes({
     }
   }
 
-  // Luodaan Record 0
+  // Create Record 0
   final List<int> r0 = [];
   // PalmDOC header (16 bytes)
   r0.addAll([0, 2]); // compression = 2 (PalmDOC LZ77)
@@ -139,15 +139,15 @@ void main() {
       htmlContent: testHtml,
     );
 
-    expect(MobiToEpubConverter.onkoMobiTiedosto('kirja.mobi'), isTrue);
-    expect(MobiToEpubConverter.onkoMobiTiedosto('kirja.prc'), isTrue);
-    expect(MobiToEpubConverter.onkoMobiTiedosto('kirja.epub'), isFalse);
+    expect(MobiToEpubConverter.isMobiFile('kirja.mobi'), isTrue);
+    expect(MobiToEpubConverter.isMobiFile('kirja.prc'), isTrue);
+    expect(MobiToEpubConverter.isMobiFile('kirja.epub'), isFalse);
 
-    // Muunnetaan EPUBiksi
-    final epubBytes = await MobiToEpubConverter.konvertoiMobiBytesEpubiksi(mobiBytes);
+    // Convert to EPUB
+    final epubBytes = await MobiToEpubConverter.convertMobiBytesToEpub(mobiBytes);
     expect(epubBytes.isNotEmpty, isTrue);
 
-    // Varmistetaan että epub_plus osaa avata luodun EPUB-tiedoston!
+    // Verify that epub_plus can open the generated EPUB file!
     final epubBook = await EpubReader.readBook(epubBytes);
     expect(epubBook.title, equals(testTitle));
     expect(epubBook.author, equals(testAuthor));

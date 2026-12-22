@@ -1,4 +1,4 @@
-/// Yksittäinen lähtökohta sivuhyppyjen paluuhistoriassa (enintään 10 per näkymä).
+/// A single origin entry in the page-jump return history (up to 10 per view).
 class JumpOriginEntry {
   final int pageNumber;
   final double scrollOffsetRatio;
@@ -13,8 +13,8 @@ class JumpOriginEntry {
   });
 }
 
-/// Säilyttää enintään [maxEntries] (oletus 10) viimeisintä lähtökohtaa yhdelle
-/// lukunäkymälle (ylänäkymä 1 tai alanäkymä 2 itsenäisesti).
+/// Stores up to [maxEntries] (default 10) recent jump origins for one
+/// reading view (independently for top view 1 or bottom view 2).
 class JumpHistoryManager {
   final int maxEntries;
   final List<JumpOriginEntry> _entries = [];
@@ -26,9 +26,9 @@ class JumpHistoryManager {
   bool get isNotEmpty => _entries.isNotEmpty;
   int get length => _entries.length;
 
-  /// Tallentaa uuden lähtökohdan listan alkuun ennen sivuhyppyä.
-  /// Välttää saman peräkkäisen sivun monistumisen ja rajaa listan [maxEntries]:iin.
-  void lisaaLahtokohta({
+  /// Prepends a new origin entry before a page jump.
+  /// Avoids duplicating consecutive entries on the same page and trims the list to [maxEntries].
+  void addOrigin({
     required int pageNumber,
     double scrollOffsetRatio = 0.0,
     String reason = '',
@@ -56,7 +56,7 @@ class JumpHistoryManager {
     }
   }
 
-  void tyhjenna() {
+  void clear() {
     _entries.clear();
   }
 }

@@ -7,7 +7,7 @@ import 'package:fepubreader/data/indexed_book_scanner.dart';
 import 'package:fepubreader/util/book_search_service.dart';
 import 'package:fepubreader/view/book_search_page.dart';
 
-List<IndexedBook> _luoTestiKirjat() => [
+List<IndexedBook> _createTestBooks() => [
       IndexedBook(
         title: 'Tuntematon sotilas',
         path: '/storage/emulated/0/Books/tuntematon.epub',
@@ -54,81 +54,81 @@ List<IndexedBook> _luoTestiKirjat() => [
 
 void main() {
   setUp(() {
-    BookSearchService.nollaaIstunto();
+    BookSearchService.clearSession();
     SharedPreferences.setMockInitialValues({});
   });
 
   group('BookSearchService moniehdollinen suodatus ja tallennus', () {
     test('hakukontrollit rajaavat tulosta kumulatiivisesti (AND) eri metatietokentistä', () {
-      final kirjat = _luoTestiKirjat();
+      final books = _createTestBooks();
 
-      // Ehto 1: Kustantaja = WSOY -> kaikki 3
-      final ehto1 = [const BookSearchCriterion(field: BookMetaField.publisher, query: 'WSOY')];
-      expect(BookSearchService.suodataKirjat(kirjat, ehto1).length, equals(3));
+      // Criterion 1: Publisher = WSOY -> all 3
+      final criterion1 = [const BookSearchCriterion(field: BookMetaField.publisher, query: 'WSOY')];
+      expect(BookSearchService.filterBooks(books, criterion1).length, equals(3));
 
-      // Ehto 1 + Ehto 2: Kirjailija = vaino linna (ääkkösneutraali) -> 2 kirjaa
-      final ehto1Ja2 = [
-        ...ehto1,
+      // Criterion 1 + Criterion 2: Author = vaino linna (diacritic-insensitive) -> 2 books
+      final criteria1And2 = [
+        ...criterion1,
         const BookSearchCriterion(field: BookMetaField.author, query: 'vaino linna'),
       ];
-      expect(BookSearchService.suodataKirjat(kirjat, ehto1Ja2).length, equals(2));
+      expect(BookSearchService.filterBooks(books, criteria1And2).length, equals(2));
 
-      // Ehto 1 + Ehto 2 + Ehto 3: Julkaisuvuosi = 1959 -> vain 1 kirja
-      final ehto123 = [
-        ...ehto1Ja2,
+      // Criterion 1 + Criterion 2 + Criterion 3: Publish year = 1959 -> only 1 book
+      final criteria123 = [
+        ...criteria1And2,
         const BookSearchCriterion(field: BookMetaField.publishYear, query: '1959'),
       ];
-      final tulos = BookSearchService.suodataKirjat(kirjat, ehto123);
-      expect(tulos.length, equals(1));
-      expect(tulos.first.title, equals('Täällä Pohjantähden alla'));
+      final result = BookSearchService.filterBooks(books, criteria123);
+      expect(result.length, equals(1));
+      expect(result.first.title, equals('Täällä Pohjantähden alla'));
     });
 
     test('tallennaHakuehdotLevylle tallentaa vain ehdot (ei tuloksia) ja istunto muistaa molemmat', () async {
-      final kirjat = _luoTestiKirjat();
-      final ehdot = [
+      final books = _createTestBooks();
+      final criteria = [
         const BookSearchCriterion(field: BookMetaField.author, query: 'Linna'),
         const BookSearchCriterion(field: BookMetaField.tags, query: 'Sota'),
       ];
-      final tulokset = BookSearchService.suodataKirjat(kirjat, ehdot);
-      expect(tulokset.length, equals(1));
+      final results = BookSearchService.filterBooks(books, criteria);
+      expect(results.length, equals(1));
 
-      BookSearchService.tallennaIstuntoon(
-        ehdot: ehdot,
+      BookSearchService.saveToSession(
+        ehdot: criteria,
         caseSensitive: false,
-        tulokset: tulokset,
+        tulokset: results,
       );
-      await BookSearchService.tallennaHakuehdotLevylle(
-        ehdot: ehdot,
+      await BookSearchService.saveCriteriaToDisk(
+        ehdot: criteria,
         caseSensitive: false,
       );
 
-      // Istunto palauttaa ehdot + tulokset päivitetyllä lukukohdalla
-      final paivitetytKirjat = _luoTestiKirjat();
-      paivitetytKirjat.first.lastReadPage = 77;
-      final istunto = BookSearchService.haeIstunnosta(paivitetytKirjat);
-      expect(istunto, isNotNull);
-      expect(istunto!.ehdot.length, equals(2));
-      expect(istunto.tulokset.length, equals(1));
-      expect(istunto.tulokset.first.lastReadPage, equals(77));
+      // Session restores criteria + results with updated reading position
+      final updatedBooks = _createTestBooks();
+      updatedBooks.first.lastReadPage = 77;
+      final session = BookSearchService.loadFromSession(updatedBooks);
+      expect(session, isNotNull);
+      expect(session!.ehdot.length, equals(2));
+      expect(session.tulokset.length, equals(1));
+      expect(session.tulokset.first.lastReadPage, equals(77));
 
-      // Uudelleenkäynnistyksen simulointi (istunto tyhjä, levyllä vain hakuehdot)
-      BookSearchService.nollaaIstunto();
+      // Simulate restart (empty session, only search criteria on disk)
+      BookSearchService.clearSession();
       expect(BookSearchService.hasSessionSearch, isFalse);
 
-      final levylta = await BookSearchService.lataaHakuehdotLevylta();
-      expect(levylta, isNotNull);
-      expect(levylta!.ehdot.length, equals(2));
-      expect(levylta.ehdot[0].field, equals(BookMetaField.author));
-      expect(levylta.ehdot[0].query, equals('Linna'));
-      expect(levylta.ehdot[1].field, equals(BookMetaField.tags));
-      expect(levylta.ehdot[1].query, equals('Sota'));
+      final fromDisk = await BookSearchService.lataaHakuehdotLevylta();
+      expect(fromDisk, isNotNull);
+      expect(fromDisk!.ehdot.length, equals(2));
+      expect(fromDisk.ehdot[0].field, equals(BookMetaField.author));
+      expect(fromDisk.ehdot[0].query, equals('Linna'));
+      expect(fromDisk.ehdot[1].field, equals(BookMetaField.tags));
+      expect(fromDisk.ehdot[1].query, equals('Sota'));
     });
   });
 
   group('BookSearchPage käyttöliittymätestit', () {
     testWidgets('hakukontrollien lisäys/poisto, metatietojen avaus lyhyellä ja kirjan avaus pitkällä painalluksella', (tester) async {
-      final kirjat = _luoTestiKirjat();
-      IndexedBook? avattuKirja;
+      final books = _createTestBooks();
+      IndexedBook? openedBook;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -136,10 +136,10 @@ void main() {
             builder: (context) => Scaffold(
               body: ElevatedButton(
                 onPressed: () async {
-                  avattuKirja = await Navigator.push<IndexedBook>(
+                  openedBook = await Navigator.push<IndexedBook>(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => BookSearchPage(kirjat: kirjat),
+                      builder: (_) => BookSearchPage(kirjat: books),
                     ),
                   );
                 },
@@ -150,37 +150,37 @@ void main() {
         ),
       );
 
-      // Avataan hakusivu
+      // Open the search page
       await tester.tap(find.text('Avaa haku'));
       await tester.pumpAndSettle();
 
-      // Ensimmäistä hakukontrollia ei voi poistaa
+      // The first search control cannot be removed
       expect(find.byIcon(Icons.remove_circle_outline), findsNothing);
       expect(find.text('Hakuehto 1'), findsOneWidget);
 
-      // Lisätään toinen hakukontrolli (oletuksena Kirjailija)
+      // Add a second search control (defaults to Author)
       await tester.tap(find.text('Lisää hakuehto'));
       await tester.pumpAndSettle();
       expect(find.text('Hakuehto 2 (rajaa tulosta)'), findsOneWidget);
       expect(find.byIcon(Icons.remove_circle_outline), findsOneWidget);
 
-      // Kirjoitetaan 2. kenttään "Linna" ja painetaan Hae
-      final tekstikentat = find.byType(TextField);
-      await tester.enterText(tekstikentat.at(1), 'Linna');
+      // Type "Linna" into the 2nd field and press Search
+      final textFields = find.byType(TextField);
+      await tester.enterText(textFields.at(1), 'Linna');
       await tester.tap(find.text('Hae'));
       await tester.pumpAndSettle();
 
-      // Löytyy 2 kirjaa (Tuntematon sotilas + Täällä Pohjantähden alla)
+      // Finds 2 books (Tuntematon sotilas + Täällä Pohjantähden alla)
       expect(find.text('Tuntematon sotilas'), findsOneWidget);
       expect(find.text('Täällä Pohjantähden alla'), findsOneWidget);
       expect(find.text('Sinuhe egyptiläinen'), findsNothing);
 
-      // Lyhyt painallus 1. kirjaan avaa sen metatiedot rivin alle
+      // Short tap on the 1st book expands its metadata under the row
       await tester.tap(find.text('Tuntematon sotilas'));
       await tester.pumpAndSettle();
       expect(find.text('Sota, Klassikko, Historia'), findsOneWidget);
 
-      // Vieritetään 2. kirja näkyviin ja avataan sen metatiedot rivin alle
+      // Scroll the 2nd book into view and expand its metadata under the row
       await tester.scrollUntilVisible(
         find.text('Täällä Pohjantähden alla'),
         150,
@@ -191,7 +191,7 @@ void main() {
       expect(find.text('Pohjantähti (#1)'), findsOneWidget);
       expect(find.text('Sota, Klassikko, Historia'), findsNothing);
 
-      // Vieritetään ylös ja poistetaan 2. hakuehto -> tuloslista laajenee takaisin 3 kirjaan
+      // Scroll up and remove the 2nd criterion -> result list expands back to 3 books
       await tester.drag(find.byType(CustomScrollView), const Offset(0, 500));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byIcon(Icons.remove_circle_outline));
@@ -207,13 +207,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Sinuhe egyptiläinen'), findsOneWidget);
 
-      // Pitkä painallus kirjaan palauttaa kirjan lukemista varten
+      // Long press on a book returns it for reading
       await tester.longPress(find.text('Sinuhe egyptiläinen'));
       await tester.pumpAndSettle();
-      expect(avattuKirja, isNotNull);
-      expect(avattuKirja!.title, equals('Sinuhe egyptiläinen'));
+      expect(openedBook, isNotNull);
+      expect(openedBook!.title, equals('Sinuhe egyptiläinen'));
 
-      // Avataan hakusivu uudelleen -> muistaa edellisen haun ja tulokset heti
+      // Reopen the search page -> remembers the previous search and results immediately
       await tester.tap(find.text('Avaa haku'));
       await tester.pumpAndSettle();
       expect(find.text('Sinuhe egyptiläinen'), findsOneWidget);
@@ -221,40 +221,40 @@ void main() {
     });
 
     testWidgets('sovelluksen uudelleenkäynnistyksen jälkeen lataa vain hakuehdot ilman vanhoja tuloksia', (tester) async {
-      final kirjat = _luoTestiKirjat();
-      await BookSearchService.tallennaHakuehdotLevylle(
+      final books = _createTestBooks();
+      await BookSearchService.saveCriteriaToDisk(
         ehdot: const [
           BookSearchCriterion(field: BookMetaField.author, query: 'Waltari'),
         ],
         caseSensitive: false,
       );
-      BookSearchService.nollaaIstunto();
+      BookSearchService.clearSession();
 
       await tester.pumpWidget(
-        MaterialApp(home: BookSearchPage(kirjat: kirjat)),
+        MaterialApp(home: BookSearchPage(kirjat: books)),
       );
       await tester.pumpAndSettle();
 
-      // Ehdot on ladattu kenttään, mutta tuloksia ei näytetä ennen Hae-painallusta
+      // Criteria are loaded into the field, but results are not shown before pressing Search
       expect(find.text('Waltari'), findsOneWidget);
       expect(find.text('Sinuhe egyptiläinen'), findsNothing);
       expect(find.textContaining('Aiemmat hakuehdot ladattu'), findsOneWidget);
 
-      // Painetaan Hae -> uusi haku tuottaa tuloksen
+      // Press Search -> new search produces the result
       await tester.tap(find.text('Hae'));
       await tester.pumpAndSettle();
       expect(find.text('Sinuhe egyptiläinen'), findsOneWidget);
     });
 
     testWidgets('dynaaminen haku näyttää heti 0 kirjaa alapuolisessa listassa ilman Hae-napin painamista', (tester) async {
-      final kirjat = _luoTestiKirjat();
+      final books = _createTestBooks();
 
       await tester.pumpWidget(
-        MaterialApp(home: BookSearchPage(kirjat: kirjat)),
+        MaterialApp(home: BookSearchPage(kirjat: books)),
       );
       await tester.pumpAndSettle();
 
-      // Kirjoitetaan teksti, jolla ei löydy yhtään kirjaa -> listan tulee päivittyä heti 0 kirjaan
+      // Enter text that matches no books -> the list must update immediately to 0 books
       await tester.enterText(find.byType(TextField).first, 'olematonkirja123');
       await tester.pumpAndSettle();
 
@@ -278,31 +278,31 @@ void main() {
         }
       });
 
-      final kirjat = _luoTestiKirjat();
-      IndexedBook? paivitettyKirja;
-      IndexedBook? poistettuKirja;
+      final books = _createTestBooks();
+      IndexedBook? updatedBook;
+      IndexedBook? deletedBook;
 
       await tester.pumpWidget(
         MaterialApp(
           home: BookSearchPage(
-            kirjat: kirjat,
-            onKirjaPaivitetty: (k) => paivitettyKirja = k,
-            onKirjaPoistettu: (k) => poistettuKirja = k,
+            kirjat: books,
+            onKirjaPaivitetty: (b) => updatedBook = b,
+            onKirjaPoistettu: (b) => deletedBook = b,
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Haetaan "Sinuhe" -> yksi hakutulosrivi
+      // Search "Sinuhe" -> one result row
       await tester.enterText(find.byType(TextField).first, 'Sinuhe');
       await tester.pumpAndSettle();
       expect(find.text('Sinuhe egyptiläinen'), findsOneWidget);
 
-      // Rivilta löytyvät sekä muokkaus- että poistoikoni
+      // The row has both edit and delete icons
       expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
       expect(find.byIcon(Icons.delete_outline), findsOneWidget);
 
-      // 1. Testataan metatietojen muokkausdialogi
+      // 1. Test the metadata edit dialog
       await tester.tap(find.byIcon(Icons.edit_outlined));
       await tester.pumpAndSettle();
       expect(find.text('Muokkaa kirjan tietoja'), findsOneWidget);
@@ -310,7 +310,7 @@ void main() {
       final titleField = find.widgetWithText(TextField, 'Sinuhe egyptiläinen');
       expect(titleField, findsOneWidget);
       await tester.enterText(titleField, 'Sinuhe (Uusi laitos)');
-      Future<void> tyhjennaIo() async {
+      Future<void> flushIo() async {
         for (int i = 0; i < 12; i++) {
           await tester.pump();
           await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 10)));
@@ -319,13 +319,13 @@ void main() {
       }
 
       await tester.tap(find.text('Tallenna'));
-      await tyhjennaIo();
+      await flushIo();
       await tester.pump(const Duration(milliseconds: 350));
 
-      expect(paivitettyKirja?.title, equals('Sinuhe (Uusi laitos)'));
+      expect(updatedBook?.title, equals('Sinuhe (Uusi laitos)'));
       expect(find.text('Sinuhe (Uusi laitos)'), findsOneWidget);
 
-      // 2. Testataan poistoikoni ja vahvistusdialogi: ensin Peruuta -> kirja säilyy
+      // 2. Test the delete icon and confirmation dialog: first Cancel -> book remains
       await tester.tap(find.byIcon(Icons.delete_outline));
       await tester.pumpAndSettle();
       expect(find.text('Poistetaanko kirja?'), findsOneWidget);
@@ -334,16 +334,16 @@ void main() {
 
       await tester.tap(find.text('Ei (Peruuta)'));
       await tester.pumpAndSettle();
-      expect(poistettuKirja, isNull);
+      expect(deletedBook, isNull);
       expect(find.text('Sinuhe (Uusi laitos)'), findsOneWidget);
 
-      // 3. Vahvistetaan poisto -> kirja poistuu tuloksista ja callback kutsutaan
+      // 3. Confirm deletion -> book is removed from results and callback is called
       await tester.tap(find.byIcon(Icons.delete_outline));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Kyllä, poista'));
-      await tyhjennaIo();
+      await flushIo();
 
-      expect(poistettuKirja?.path, equals('/storage/emulated/0/Books/sinuhe.pdf'));
+      expect(deletedBook?.path, equals('/storage/emulated/0/Books/sinuhe.pdf'));
       expect(find.text('Sinuhe (Uusi laitos)'), findsNothing);
     });
   });

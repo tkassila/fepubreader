@@ -5,11 +5,11 @@ import '../util/book_storage_service.dart';
 import '../util/pdf_metadata_channel.dart';
 import '../util/reading_position_service.dart';
 
-/// Jaetut dialogit kirjan metatietojen muokkaukseen ja kirjan poistoon.
-/// Käytetään yhtenäisesti sekä kirjahyllyssä ([ListBookPage]) että
-/// hakutulossivulla ([BookSearchPage]).
+/// Shared dialogs for editing book metadata and deleting a book.
+/// Used consistently in both the bookshelf ([ListBookPage]) and
+/// the search results page ([BookSearchPage]).
 class BookItemDialogs {
-  static Future<void> _liitaLeikepoydaltaKenttaan(
+  static Future<void> _pasteFromClipboardToField(
     BuildContext context,
     TextEditingController controller,
   ) async {
@@ -44,13 +44,13 @@ class BookItemDialogs {
     }
   }
 
-  static Widget _rakennaMuokkausKentta({
+  static Widget _buildEditField({
     required BuildContext context,
     required TextEditingController controller,
     required String labelText,
     IconData? prefixIcon,
     TextInputType keyboardType = TextInputType.text,
-    bool naytaTyhjenna = true,
+    bool showClear = true,
   }) {
     return TextField(
       controller: controller,
@@ -66,9 +66,9 @@ class BookItemDialogs {
               icon: const Icon(Icons.content_paste, size: 18),
               tooltip: 'Liitä leikepöydältä',
               visualDensity: VisualDensity.compact,
-              onPressed: () => _liitaLeikepoydaltaKenttaan(context, controller),
+              onPressed: () => _pasteFromClipboardToField(context, controller),
             ),
-            if (naytaTyhjenna)
+            if (showClear)
               IconButton(
                 icon: const Icon(Icons.clear, size: 18),
                 tooltip: 'Tyhjennä kenttä',
@@ -81,8 +81,8 @@ class BookItemDialogs {
     );
   }
 
-  /// Näyttää kirjan metatietojen muokkausdialogin ja tallentaa muutokset indeksiin.
-  /// Palauttaa `true`, jos käyttäjä tallensi muutokset.
+  /// Shows the book metadata editing dialog and saves changes to the index.
+  /// Returns `true` if the user saved the changes.
   static Future<bool> naytaMuokkausDialogi(
     BuildContext context,
     IndexedBook kirja, {
@@ -229,28 +229,28 @@ class BookItemDialogs {
                   }),
                   const Divider(),
                 ],
-                _rakennaMuokkausKentta(
+                _buildEditField(
                   context: ctx,
                   controller: titleCtrl,
                   labelText: 'Kirjan nimi',
                   prefixIcon: Icons.book,
                 ),
                 const SizedBox(height: 8),
-                _rakennaMuokkausKentta(
+                _buildEditField(
                   context: ctx,
                   controller: authorCtrl,
                   labelText: 'Kirjailija',
                   prefixIcon: Icons.person,
                 ),
                 const SizedBox(height: 8),
-                _rakennaMuokkausKentta(
+                _buildEditField(
                   context: ctx,
                   controller: publisherCtrl,
                   labelText: 'Kustantaja',
                   prefixIcon: Icons.business,
                 ),
                 const SizedBox(height: 8),
-                _rakennaMuokkausKentta(
+                _buildEditField(
                   context: ctx,
                   controller: yearCtrl,
                   labelText: 'Julkaisuvuosi / -aika',
@@ -261,7 +261,7 @@ class BookItemDialogs {
                   children: [
                     Expanded(
                       flex: 2,
-                      child: _rakennaMuokkausKentta(
+                      child: _buildEditField(
                         context: ctx,
                         controller: seriesCtrl,
                         labelText: 'Sarja',
@@ -271,17 +271,17 @@ class BookItemDialogs {
                     const SizedBox(width: 8),
                     Expanded(
                       flex: 1,
-                      child: _rakennaMuokkausKentta(
+                      child: _buildEditField(
                         context: ctx,
                         controller: seriesNumCtrl,
                         labelText: 'Osa #',
-                        naytaTyhjenna: false,
+                        showClear: false,
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 8),
-                _rakennaMuokkausKentta(
+                _buildEditField(
                   context: ctx,
                   controller: tagsCtrl,
                   labelText: 'Tagit (erottele pilkulla)',
@@ -401,12 +401,12 @@ class BookItemDialogs {
       kirja.collections = valitutKokoelmat.toList();
       kirja.hasCustomMetadata = true;
       kirja.metadataSource = 'custom';
-      final int mtime = await BookStorageService.instance.haeMuokkausaika(kirja.path);
+      final int mtime = await BookStorageService.instance.getModifiedTime(kirja.path);
       if (mtime > 0) {
         kirja.fileModifiedTimestamp = mtime;
       }
 
-      await IndexedBookScanner.paivitaKirjanTiedot(kirja);
+      await IndexedBookScanner.updateBookMetadata(kirja);
       tallennettu = true;
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -427,9 +427,9 @@ class BookItemDialogs {
     return tallennettu;
   }
 
-  /// Näyttää yksittäisen kirjan poiston vahvistusdialogin (Kyllä / Ei) ja poistaa
-  /// kirjan levyltä, kansikuvan, indeksin metatiedot sekä tallennetun lukukohdan.
-  /// Palauttaa `true`, jos kirja poistettiin.
+  /// Shows the confirmation dialog (Yes / No) for deleting a single book and removes
+  /// the book from disk, its cover image, index metadata, and saved reading position.
+  /// Returns `true` if the book was deleted.
   static Future<bool> vahvistaJaPoistaKirja(
     BuildContext context,
     IndexedBook kirja,
@@ -507,8 +507,8 @@ class BookItemDialogs {
 
     if (vahvistettu != true) return false;
 
-    await IndexedBookScanner.poistaYksittainenKirja(kirja);
-    await ReadingPositionService.poistaLukukohta(kirja.path);
+    await IndexedBookScanner.deleteSingleBook(kirja);
+    await ReadingPositionService.deletePosition(kirja.path);
 
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

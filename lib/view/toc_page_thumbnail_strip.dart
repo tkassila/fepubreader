@@ -2,12 +2,12 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../util/reader_settings_service.dart';
 
-/// Sisällysluettelon alkuun sijoitettava pienennettyjen sivulayoutien rullaava
-/// 2-rivinen sivukontrolli (näyttää kerrallaan 6 sivua: 3 saraketta × 2 riviä)
-/// sekä sen ylälaitaan sijoitettu vaakasuuntainen sivuslider vieritystä varten.
+/// Scrollable 2-row thumbnail page strip placed at the top of the table of contents
+/// (shows 6 pages at a time: 3 columns × 2 rows) along with a horizontal page slider
+/// above it for scrolling.
 ///
-/// Vieritys ja ylälaidan slider liikuttavat vain pienennettyjen sivujen listaa —
-/// kirjan varsinainen sivu vaihtuu vasta käyttäjän klikatessa yhtä sivulayoutia.
+/// Scrolling and the top slider only move the thumbnail list —
+/// the actual book page changes only when the user taps a page thumbnail.
 class TocPageThumbnailStrip extends StatefulWidget {
   final int totalPages;
   final int currentPage;
@@ -30,28 +30,28 @@ class TocPageThumbnailStrip extends StatefulWidget {
   static const double columnSpacing = 6.0;
   static const double rowSpacing = 6.0;
 
-  /// Palauttaa sarakkeen indeksin (0-pohjainen) 2-rivisessä pystysarakkeittain täyttyvässä ruudukossa.
+  /// Returns the column index (0-based) in a 2-row column-major grid.
   static int sarakeIndeksiSivulle(int pageNumber) {
     final safePage = pageNumber < 1 ? 1 : pageNumber;
     return (safePage - 1) ~/ rowCount;
   }
 
-  /// Palauttaa kokonaissarakkeiden määrän annetulle sivumäärälle.
+  /// Returns the total number of columns for the given page count.
   static int sarakkeitaYhteensa(int totalPages) {
     if (totalPages <= 0) return 0;
     return (totalPages + rowCount - 1) ~/ rowCount;
   }
 
-  /// Laskee yhden sivulayout-ruudun leveyden niin, että näkymään mahtuu kerrallaan
-  /// tasan 3 saraketta × 2 riviä = 6 pienennettyä sivulayoutia.
+  /// Calculates the width of a single page thumbnail tile so that exactly
+  /// 3 columns × 2 rows = 6 thumbnails fit in the viewport at a time.
   static double laskeRuudunLeveys(double viewportWidth) {
     final double usable =
         viewportWidth - (horizontalPadding * 2) - (columnSpacing * (visibleColumns - 1));
     return (usable / visibleColumns).clamp(64.0, 220.0);
   }
 
-  /// Laskee vaakasuuntaisen scroll-offsetin, jolla [targetPage]-sivun sisältävä sarake
-  /// asettuu täsmälleen 6 sivun näkymän keskimmäiseksi sarakkeeksi.
+  /// Calculates the horizontal scroll offset that places the column containing
+  /// [targetPage] exactly in the center column of the 6-page view.
   static double laskeKeskitysOffset({
     required int targetPage,
     required int totalPages,
@@ -68,8 +68,8 @@ class TocPageThumbnailStrip extends StatefulWidget {
     return rawOffset.clamp(0.0, maxScrollExtent);
   }
 
-  /// Laskee nykyisestä vaakasuuntaisesta scroll-offsetista keskimmäisenä näkyvän sivunumeron
-  /// ylälaidan slideria varten.
+  /// Calculates the center visible page number from the current horizontal scroll offset
+  /// for the top slider.
   static int laskeKeskisivuOffsetista({
     required double scrollOffset,
     required double maxScrollExtent,
@@ -101,7 +101,7 @@ class TocPageThumbnailStrip extends StatefulWidget {
     return ((centerCol * rowCount) + 1).clamp(1, totalPages);
   }
 
-  /// Tiivistää EPUB-luvun HTML-sisällön kevyeksi esikatselutekstiksi pienennettyä sivulayoutia varten.
+  /// Condenses EPUB chapter HTML content into lightweight preview text for a thumbnail page layout.
   static String tiivistaHtmlEsikatseluksi(String? html, {int maxChars = 260}) {
     if (html == null || html.isEmpty) return '';
     String cleaned = html
@@ -154,7 +154,7 @@ class _TocPageThumbnailStripState extends State<TocPageThumbnailStrip> {
       _sliderPage = target;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _keskitaSivulle(target, animate: true);
+        _centerOnPage(target, animate: true);
       });
     }
   }
@@ -170,7 +170,7 @@ class _TocPageThumbnailStripState extends State<TocPageThumbnailStrip> {
     return page.clamp(1, widget.totalPages);
   }
 
-  void _keskitaSivulle(int pageNumber, {required bool animate}) {
+  void _centerOnPage(int pageNumber, {required bool animate}) {
     if (!_scrollController.hasClients || _lastViewportWidth <= 0 || _lastTileWidth <= 0) {
       return;
     }
@@ -248,7 +248,7 @@ class _TocPageThumbnailStripState extends State<TocPageThumbnailStrip> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 2) Vaakasuuntainen sivuslider sivulayoutin ylälaidassa vieritystä varten
+          // 2) Horizontal page slider above the thumbnail strip for scrolling
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 6, 8, 0),
             child: Row(
@@ -269,7 +269,7 @@ class _TocPageThumbnailStripState extends State<TocPageThumbnailStrip> {
                   onTap: () {
                     final target = _clampPage(widget.currentPage);
                     setState(() => _sliderPage = target);
-                    _keskitaSivulle(target, animate: true);
+                    _centerOnPage(target, animate: true);
                   },
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -321,7 +321,7 @@ class _TocPageThumbnailStripState extends State<TocPageThumbnailStrip> {
                         if (target != _sliderPage) {
                           setState(() => _sliderPage = target);
                         }
-                        _keskitaSivulle(target, animate: false);
+                        _centerOnPage(target, animate: false);
                       }
                     : null,
                 onChangeEnd: canSlide
@@ -332,7 +332,7 @@ class _TocPageThumbnailStripState extends State<TocPageThumbnailStrip> {
               ),
             ),
           ),
-          // 1) 6 sivun pienennetyt sivulayoutit jaettuna 2 riviin vaakasuunnassa rullaavassa kontrollissa
+          // 1) 6 thumbnail page previews arranged in 2 rows inside a horizontally scrolling control
           SizedBox(
             height: gridHeight,
             child: LayoutBuilder(
@@ -348,7 +348,7 @@ class _TocPageThumbnailStripState extends State<TocPageThumbnailStrip> {
                   final int targetToCenter = widthChanged ? safeSliderPage : _clampPage(widget.currentPage);
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     if (!mounted) return;
-                    _keskitaSivulle(targetToCenter, animate: false);
+                    _centerOnPage(targetToCenter, animate: false);
                   });
                 }
 
@@ -473,7 +473,7 @@ class _MiniPageTile extends StatelessWidget {
   }
 }
 
-/// Kevyt pienennetty sivulayout-esikatselu EPUB-kappaleelle (kunnioittaa aktiivista lukuteemaa).
+/// Lightweight thumbnail page preview for an EPUB chapter (respects the active reading theme).
 class TocEpubMiniPagePreview extends StatelessWidget {
   final String title;
   final String previewText;

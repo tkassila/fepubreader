@@ -50,12 +50,12 @@ class TextActionHelper {
   static const MethodChannel _textActionsChannel =
       MethodChannel('com.metait.fepubreader/text_actions');
 
-  /// Avaa Google Kääntäjän niin, että valittu teksti on valmiina käännettävänä.
-  /// Androidilla lähetetään teksti suoraan Google Kääntäjä -sovellukselle
-  /// (`ACTION_PROCESS_TEXT` / `ACTION_SEND`), koska web-linkin `?text=`-parametri
-  /// jää Android App Link -avauksessa tyhjäksi. Muilla alustoilla tai jos sovellusta
-  /// ei ole asennettu, avataan Google Translate -verkkosivu.
-  static Future<void> avaaGoogleKaantaja(String text) async {
+  /// Opens Google Translate with the selected text ready to translate.
+  /// On Android, sends the text directly to the Google Translate app
+  /// (`ACTION_PROCESS_TEXT` / `ACTION_SEND`), because the web link `?text=` parameter
+  /// is dropped when opened via Android App Links. On other platforms or when the app
+  /// is not installed, opens the Google Translate website.
+  static Future<void> openGoogleTranslate(String text) async {
     final clean = text.trim();
     if (clean.isEmpty) return;
 
@@ -75,8 +75,8 @@ class TextActionHelper {
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
-  /// Kopioi valitun tekstin leikepöydälle ja näyttää ilmoituksen
-  static Future<void> kopioiLeikepoydalle(BuildContext context, String text) async {
+  /// Copies the selected text to the clipboard and shows a notification
+  static Future<void> copyToClipboard(BuildContext context, String text) async {
     final clean = text.trim();
     if (clean.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: clean));
@@ -90,8 +90,8 @@ class TextActionHelper {
     }
   }
 
-  /// Avaa verkkohaun valitulla tekstillä selaimessa (Google)
-  static Future<void> avaaVerkkohaku(BuildContext context, String text) async {
+  /// Opens a web search with the selected text in the browser (Google)
+  static Future<void> openWebSearch(BuildContext context, String text) async {
     final clean = text.trim();
     if (clean.isEmpty) return;
 
@@ -112,8 +112,8 @@ class TextActionHelper {
     }
   }
 
-  /// Avaa tekoälyhaku-näkymän (in-app Gemini + Perplexity / Google AI -linkit)
-  static void avaaTekoalyhaku(BuildContext context, String text) {
+  /// Opens the AI search sheet (in-app Gemini + Perplexity / Google AI links)
+  static void openAiSearch(BuildContext context, String text) {
     final clean = text.trim();
     if (clean.isEmpty) return;
 
@@ -121,12 +121,12 @@ class TextActionHelper {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => TekoalyHakuSheet(valittuTeksti: clean),
+      builder: (ctx) => AiSearchSheet(valittuTeksti: clean),
     );
   }
 
-  /// Avaa pikakäännöksen (Google Translate) tai sanakirjan (Wiktionary) valitulle sanalle/lauseelle
-  static Future<void> avaaKaannosTaiSanakirja(BuildContext context, String text) async {
+  /// Opens quick translation (Google Translate) or dictionary (Wiktionary) for the selected word/sentence
+  static Future<void> openTranslateOrDictionary(BuildContext context, String text) async {
     final clean = text.trim();
     if (clean.isEmpty) return;
 
@@ -172,7 +172,7 @@ class TextActionHelper {
                 title: const Text('Käännä suomeksi (Google Kääntäjä)'),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  await avaaGoogleKaantaja(clean);
+                  await openGoogleTranslate(clean);
                 },
               ),
               ListTile(
@@ -210,8 +210,8 @@ class TextActionHelper {
     );
   }
 
-  /// Näyttää pikavalikon valitulle tekstille (Kopioi, Verkkohaku, Tekoälyhaku, Käännä, Lue tästä, Kirjanmerkki)
-  static void naytaValintaPikavalikko(
+  /// Shows a quick menu for the selected text (Copy, Web search, AI search, Translate, Read from here, Bookmark)
+  static void showSelectionQuickMenu(
     BuildContext context,
     String text, {
     VoidCallback? onLisaaKirjanmerkki,
@@ -259,7 +259,7 @@ class TextActionHelper {
                       label: const Text('Kopioi'),
                       onPressed: () {
                         Navigator.pop(ctx);
-                        kopioiLeikepoydalle(context, clean);
+                        copyToClipboard(context, clean);
                       },
                     ),
                     ElevatedButton.icon(
@@ -267,7 +267,7 @@ class TextActionHelper {
                       label: const Text('Verkkohaku'),
                       onPressed: () {
                         Navigator.pop(ctx);
-                        avaaVerkkohaku(context, clean);
+                        openWebSearch(context, clean);
                       },
                     ),
                     ElevatedButton.icon(
@@ -279,7 +279,7 @@ class TextActionHelper {
                       label: const Text('Tekoäly'),
                       onPressed: () {
                         Navigator.pop(ctx);
-                        avaaTekoalyhaku(context, clean);
+                        openAiSearch(context, clean);
                       },
                     ),
                     ElevatedButton.icon(
@@ -291,7 +291,7 @@ class TextActionHelper {
                       label: const Text('Käännä'),
                       onPressed: () {
                         Navigator.pop(ctx);
-                        avaaKaannosTaiSanakirja(context, clean);
+                        openTranslateOrDictionary(context, clean);
                       },
                     ),
                     if (onLueTasta != null)
@@ -344,59 +344,59 @@ class TextActionHelper {
   }
 }
 
-class TekoalyHakuSheet extends StatefulWidget {
+class AiSearchSheet extends StatefulWidget {
   final String valittuTeksti;
 
-  const TekoalyHakuSheet({super.key, required this.valittuTeksti});
+  const AiSearchSheet({super.key, required this.valittuTeksti});
 
   @override
-  State<TekoalyHakuSheet> createState() => _TekoalyHakuSheetState();
+  State<AiSearchSheet> createState() => _AiSearchSheetState();
 }
 
-class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
-  final TextEditingController _kysymysCtrl = TextEditingController();
+class _AiSearchSheetState extends State<AiSearchSheet> {
+  final TextEditingController _questionCtrl = TextEditingController();
   final TextEditingController _apiKeyCtrl = TextEditingController();
-  String _vastaus = '';
-  bool _ladataan = false;
-  String? _virhe;
-  String? _tallennettuApiKey;
-  bool _naytaApiKeyKentta = false;
+  String _answer = '';
+  bool _isLoading = false;
+  String? _error;
+  String? _savedApiKey;
+  bool _showApiKeyField = false;
   int? _totalTokens;
   int? _promptTokens;
   int? _candidatesTokens;
 
-  // Valittu kieli (lippu + sana/kieli + maa)
-  AiLanguage _valittuKieli = kTuetutKielet.first; // Suomi oletuksena
+  // Selected language (flag + language name + country)
+  AiLanguage _selectedLanguage = kTuetutKielet.first; // Finnish by default
 
   @override
   void initState() {
     super.initState();
-    _lataaAsetukset();
+    _loadSettings();
   }
 
   @override
   void dispose() {
-    _kysymysCtrl.dispose();
+    _questionCtrl.dispose();
     _apiKeyCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _lataaAsetukset() async {
+  Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final key = prefs.getString('gemini_api_key');
     final langCode = prefs.getString('ai_language_code');
 
     if (mounted) {
       setState(() {
-        _tallennettuApiKey = key;
+        _savedApiKey = key;
         if (key != null && key.isNotEmpty) {
           _apiKeyCtrl.text = key;
         } else {
-          _naytaApiKeyKentta = true;
+          _showApiKeyField = true;
         }
 
         if (langCode != null) {
-          _valittuKieli = kTuetutKielet.firstWhere(
+          _selectedLanguage = kTuetutKielet.firstWhere(
             (l) => l.code == langCode,
             orElse: () => kTuetutKielet.first,
           );
@@ -405,23 +405,23 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
     }
   }
 
-  Future<void> _vaihdaKieli(AiLanguage kieli) async {
+  Future<void> _changeLanguage(AiLanguage language) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('ai_language_code', kieli.code);
+    await prefs.setString('ai_language_code', language.code);
     if (mounted) {
       setState(() {
-        _valittuKieli = kieli;
+        _selectedLanguage = language;
       });
     }
   }
 
-  Future<void> _tallennaApiKey(String key) async {
+  Future<void> _saveApiKey(String key) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('gemini_api_key', key.trim());
     if (mounted) {
       setState(() {
-        _tallennettuApiKey = key.trim();
-        _naytaApiKeyKentta = false;
+        _savedApiKey = key.trim();
+        _showApiKeyField = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Gemini API -avain tallennettu!')),
@@ -429,8 +429,8 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
     }
   }
 
-  /// Avaa kielenvalintadialogin, jossa näkyvät lippu, sana (kieli) ja maa arvoparina
-  Future<void> _avaaKielenValintaDialogi() async {
+  /// Opens the language selection dialog showing flag, language name, and country
+  Future<void> _openLanguageSelectionDialog() async {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -510,7 +510,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                       itemCount: naytettavatKielet.length,
                       itemBuilder: (context, index) {
                         final kieli = naytettavatKielet[index];
-                        final isSelected = kieli.code == _valittuKieli.code;
+                        final isSelected = kieli.code == _selectedLanguage.code;
                         return ListTile(
                           leading: Text(
                             kieli.flag,
@@ -548,7 +548,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                               ? const Icon(Icons.check_circle, color: Colors.blueAccent)
                               : null,
                           onTap: () {
-                            _vaihdaKieli(kieli);
+                            _changeLanguage(kieli);
                             Navigator.pop(sheetContext);
                           },
                         );
@@ -564,28 +564,28 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
     );
   }
 
-  /// Suorittaa tekoälykyselyn Google Gemini API:lle valitulla kielellä
-  Future<void> _suoritaGeminiKysely(String kehote) async {
-    if (_tallennettuApiKey == null || _tallennettuApiKey!.isEmpty) {
+  /// Runs an AI query against the Google Gemini API in the selected language
+  Future<void> _runGeminiQuery(String instruction) async {
+    if (_savedApiKey == null || _savedApiKey!.isEmpty) {
       setState(() {
-        _naytaApiKeyKentta = true;
-        _virhe =
+        _showApiKeyField = true;
+        _error =
             'Aseta ilmainen Gemini API -avain käyttääksesi sisäänrakennettua tekoälyä, tai avaa suoraan verkkotekoäly alta.';
       });
       return;
     }
 
     setState(() {
-      _ladataan = true;
-      _virhe = null;
-      _vastaus = '';
+      _isLoading = true;
+      _error = null;
+      _answer = '';
     });
 
     try {
       final prompt =
-          '$kehote (Kohdekieli: ${_valittuKieli.name}, ${_valittuKieli.country})\n\nTeksti kirjalähteestä:\n"""\n${widget.valittuTeksti}\n"""';
+          '$instruction (Kohdekieli: ${_selectedLanguage.name}, ${_selectedLanguage.country})\n\nTeksti kirjalähteestä:\n"""\n${widget.valittuTeksti}\n"""';
       final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$_tallennettuApiKey',
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$_savedApiKey',
       );
 
       final response = await http.post(
@@ -622,34 +622,34 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
           if (parts != null && parts.isNotEmpty) {
             final text = parts[0]['text'] as String?;
             setState(() {
-              _vastaus = text ?? 'Ei vastausta tekoälyltä.';
-              _ladataan = false;
+              _answer = text ?? 'Ei vastausta tekoälyltä.';
+              _isLoading = false;
             });
             return;
           }
         }
         setState(() {
-          _virhe = 'Tekoäly ei palauttanut vastausta.';
-          _ladataan = false;
+          _error = 'Tekoäly ei palauttanut vastausta.';
+          _isLoading = false;
         });
       } else {
         final virheData = jsonDecode(response.body);
         final msg = virheData['error']?['message'] ?? 'Status: ${response.statusCode}';
         setState(() {
-          _virhe = 'API-virhe: $msg';
-          _ladataan = false;
+          _error = 'API-virhe: $msg';
+          _isLoading = false;
         });
       }
     } catch (e) {
       setState(() {
-        _virhe = 'Yhteysvirhe: $e';
-        _ladataan = false;
+        _error = 'Yhteysvirhe: $e';
+        _isLoading = false;
       });
     }
   }
 
-  /// Palauttaa tekoälyhakukoneen nimen valitun kielen mukaan (Suomi, Ruotsi, Saksa, Englanti jne.)
-  String _haeTekoalyHakukoneTeksti(String langCode) {
+  /// Returns the AI search engine label for the selected language (Finnish, Swedish, German, English, etc.)
+  String _getAiSearchEngineLabel(String langCode) {
     switch (langCode.toLowerCase()) {
       case 'fi':
         return 'Tekoälyhakukone';
@@ -682,8 +682,8 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
     }
   }
 
-  /// Palauttaa verkkohaun otsikon valitun kielen mukaan
-  String _haeVerkkohakuOtsikkoTeksti(String langCode) {
+  /// Returns the web search heading label for the selected language
+  String _getWebSearchHeadingLabel(String langCode) {
     switch (langCode.toLowerCase()) {
       case 'fi':
         return 'Verkkohaku tekoälyllä:';
@@ -710,11 +710,11 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
     }
   }
 
-  /// Avaa haku ulkoisessa verkkotekoälyssä selaimella huomioiden valitun kielen
-  Future<void> _avaaUlkoinenTekoaly(String palvelu) async {
+  /// Opens the query in an external web AI service in the browser using the selected language
+  Future<void> _openExternalAi(String service) async {
     Uri uri;
-    final q = Uri.encodeComponent('${widget.valittuTeksti} in ${_valittuKieli.name}');
-    switch (palvelu) {
+    final q = Uri.encodeComponent('${widget.valittuTeksti} in ${_selectedLanguage.name}');
+    switch (service) {
       case 'perplexity':
         uri = Uri.parse('https://www.perplexity.ai/search?q=$q');
         break;
@@ -723,7 +723,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
         break;
       default:
         uri = Uri.parse(
-          'https://www.google.com/search?q=${Uri.encodeComponent("Tekoäly selitys (${_valittuKieli.name}): ${widget.valittuTeksti}")}',
+          'https://www.google.com/search?q=${Uri.encodeComponent("Tekoäly selitys (${_selectedLanguage.name}): ${widget.valittuTeksti}")}',
         );
         break;
     }
@@ -733,21 +733,21 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
     } catch (_) {}
   }
 
-  /// Ääniohjaus: kuuntelee käyttäjän puhetta ja muuntaa tekstiksi tai suoraan tekoälyhauksi
-  Future<void> _avaaAanihaku({bool suoritaHakuValittomasti = false}) async {
-    final teksti = await VoiceService.kuuntelePuhetta(
+  /// Voice input: listens for user speech and converts it to text or sends it directly as an AI query
+  Future<void> _openVoiceSearch({bool runSearchImmediately = false}) async {
+    final text = await VoiceService.listenForSpeech(
       context,
-      langCode: _valittuKieli.code,
+      langCode: _selectedLanguage.code,
     );
-    if (!mounted || teksti == null || teksti.trim().isEmpty) return;
-    final clean = teksti.trim();
+    if (!mounted || text == null || text.trim().isEmpty) return;
+    final clean = text.trim();
     setState(() {
-      _kysymysCtrl.text = clean;
+      _questionCtrl.text = clean;
     });
 
-    if (suoritaHakuValittomasti) {
-      _suoritaGeminiKysely(
-        'Vastaa selkeästi kielellä ${_valittuKieli.name} (${_valittuKieli.country}) seuraavaan kysymykseen:\n$clean',
+    if (runSearchImmediately) {
+      _runGeminiQuery(
+        'Vastaa selkeästi kielellä ${_selectedLanguage.name} (${_selectedLanguage.country}) seuraavaan kysymykseen:\n$clean',
       );
     }
   }
@@ -768,7 +768,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Yläkahva
+          // Top drag handle
           Center(
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 10),
@@ -781,7 +781,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
             ),
           ),
 
-          // Otsikkorivi
+          // Title row
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16.0),
             child: Row(
@@ -799,13 +799,13 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                 ),
                 IconButton(
                   icon: Icon(
-                    _naytaApiKeyKentta ? Icons.key_off : Icons.key,
-                    color: _tallennettuApiKey != null ? Colors.green : Colors.grey,
+                    _showApiKeyField ? Icons.key_off : Icons.key,
+                    color: _savedApiKey != null ? Colors.green : Colors.grey,
                   ),
                   tooltip: 'Gemini API -avain',
                   onPressed: () {
                     setState(() {
-                      _naytaApiKeyKentta = !_naytaApiKeyKentta;
+                      _showApiKeyField = !_showApiKeyField;
                     });
                   },
                 ),
@@ -814,14 +814,14 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
           ),
           const Divider(),
 
-          // Sisältöalue
+          // Content area
           Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Valittu teksti lainauksena
+                  // Selected text quote
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
@@ -849,7 +849,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Pikatoimintojen otsikko ja kielenvalintapainike (Lippu + Kieli)
+                  // Quick actions header and language picker button (Flag + Language)
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -858,7 +858,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                       ),
                       InkWell(
-                        onTap: _avaaKielenValintaDialogi,
+                        onTap: _openLanguageSelectionDialog,
                         borderRadius: BorderRadius.circular(8),
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -870,10 +870,10 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(_valittuKieli.flag, style: const TextStyle(fontSize: 16)),
+                              Text(_selectedLanguage.flag, style: const TextStyle(fontSize: 16)),
                               const SizedBox(width: 5),
                               Text(
-                                _valittuKieli.name,
+                                _selectedLanguage.name,
                                 style: const TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.bold,
@@ -889,68 +889,68 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                   ),
                   const SizedBox(height: 6),
 
-                  // Pikatoiminnot: Kielen valinta -lippunappi ja toiminnot
+                  // Quick actions: language flag chip and action chips
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        // Lippunappi kielen vaihtoon ennen toimintoja
+                        // Flag button to switch language before actions
                         ActionChip(
-                          avatar: Text(_valittuKieli.flag, style: const TextStyle(fontSize: 16)),
+                          avatar: Text(_selectedLanguage.flag, style: const TextStyle(fontSize: 16)),
                           label: Text(
-                            '${_valittuKieli.name} ▾',
+                            '${_selectedLanguage.name} ▾',
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                           ),
                           backgroundColor: Colors.blue.shade50,
-                          onPressed: _avaaKielenValintaDialogi,
+                          onPressed: _openLanguageSelectionDialog,
                         ),
                         const SizedBox(width: 6),
 
-                        // Ääniohjaus tekoälylle (puhe -> tekoälykysely)
+                        // Voice input for AI (speech -> AI query)
                         ActionChip(
                           avatar: const Icon(Icons.mic, size: 16, color: Colors.deepOrange),
-                          label: Text('Ääniohjaus (${_valittuKieli.name})'),
+                          label: Text('Ääniohjaus (${_selectedLanguage.name})'),
                           backgroundColor: Colors.deepOrange.shade50,
-                          onPressed: () => _avaaAanihaku(suoritaHakuValittomasti: true),
+                          onPressed: () => _openVoiceSearch(runSearchImmediately: true),
                         ),
                         const SizedBox(width: 6),
 
-                        // Käännä valitulle kielelle
+                        // Translate to selected language
                         ActionChip(
                           avatar: const Icon(Icons.translate, size: 16, color: Colors.green),
-                          label: Text('Käännä (${_valittuKieli.flag} ${_valittuKieli.name})'),
-                          onPressed: () => _suoritaGeminiKysely(
-                            'Käännä seuraava teksti sujuvasti ja luontevasti kielelle ${_valittuKieli.name} (${_valittuKieli.country}):',
+                          label: Text('Käännä (${_selectedLanguage.flag} ${_selectedLanguage.name})'),
+                          onPressed: () => _runGeminiQuery(
+                            'Käännä seuraava teksti sujuvasti ja luontevasti kielelle ${_selectedLanguage.name} (${_selectedLanguage.country}):',
                           ),
                         ),
                         const SizedBox(width: 6),
 
-                        // Selitä käsite
+                        // Explain concept
                         ActionChip(
                           avatar: const Icon(Icons.help_outline, size: 16, color: Colors.blue),
-                          label: Text('Selitä (${_valittuKieli.name})'),
-                          onPressed: () => _suoritaGeminiKysely(
-                            'Selitä selkeästi ja tiiviisti kielellä ${_valittuKieli.name} (${_valittuKieli.country}) seuraava teksti tai käsite:',
+                          label: Text('Selitä (${_selectedLanguage.name})'),
+                          onPressed: () => _runGeminiQuery(
+                            'Selitä selkeästi ja tiiviisti kielellä ${_selectedLanguage.name} (${_selectedLanguage.country}) seuraava teksti tai käsite:',
                           ),
                         ),
                         const SizedBox(width: 6),
 
-                        // Tiivistä
+                        // Summarize
                         ActionChip(
                           avatar: const Icon(Icons.short_text, size: 16, color: Colors.orange),
-                          label: Text('Tiivistä (${_valittuKieli.name})'),
-                          onPressed: () => _suoritaGeminiKysely(
-                            'Tee lyhyt ja ytimekäs tiivistelmä kielellä ${_valittuKieli.name} seuraavasta tekstistä:',
+                          label: Text('Tiivistä (${_selectedLanguage.name})'),
+                          onPressed: () => _runGeminiQuery(
+                            'Tee lyhyt ja ytimekäs tiivistelmä kielellä ${_selectedLanguage.name} seuraavasta tekstistä:',
                           ),
                         ),
                         const SizedBox(width: 6),
 
-                        // Taustat & Faktat
+                        // Background & Facts
                         ActionChip(
                           avatar: const Icon(Icons.lightbulb_outline, size: 16, color: Colors.purple),
-                          label: Text('Taustat & Faktat (${_valittuKieli.name})'),
-                          onPressed: () => _suoritaGeminiKysely(
-                            'Kerro kiinnostavia taustatietoja ja faktoja kielellä ${_valittuKieli.name} tästä aiheesta:',
+                          label: Text('Taustat & Faktat (${_selectedLanguage.name})'),
+                          onPressed: () => _runGeminiQuery(
+                            'Kerro kiinnostavia taustatietoja ja faktoja kielellä ${_selectedLanguage.name} tästä aiheesta:',
                           ),
                         ),
                       ],
@@ -958,18 +958,18 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Verkkotekoälyn pikahaku (ilman API-avainta toimiva)
+                  // Quick web AI search (works without an API key)
                   Row(
                     children: [
                       Text(
-                        _haeVerkkohakuOtsikkoTeksti(_valittuKieli.code),
+                        _getWebSearchHeadingLabel(_selectedLanguage.code),
                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
                       ),
                       const SizedBox(width: 6),
                       Tooltip(
-                        message: 'Perplexity AI (${_valittuKieli.name})',
+                        message: 'Perplexity AI (${_selectedLanguage.name})',
                         child: InkWell(
-                          onTap: () => _avaaUlkoinenTekoaly('perplexity'),
+                          onTap: () => _openExternalAi('perplexity'),
                           borderRadius: BorderRadius.circular(6),
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -984,7 +984,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                                 const Icon(Icons.manage_search, size: 14, color: Colors.teal),
                                 const SizedBox(width: 4),
                                 Text(
-                                  _haeTekoalyHakukoneTeksti(_valittuKieli.code),
+                                  _getAiSearchEngineLabel(_selectedLanguage.code),
                                   style: const TextStyle(
                                     fontSize: 11,
                                     color: Colors.teal,
@@ -998,9 +998,9 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                       ),
                       const SizedBox(width: 6),
                       Tooltip(
-                        message: 'Google Gemini Web (${_valittuKieli.name})',
+                        message: 'Google Gemini Web (${_selectedLanguage.name})',
                         child: InkWell(
-                          onTap: () => _avaaUlkoinenTekoaly('gemini'),
+                          onTap: () => _openExternalAi('gemini'),
                           borderRadius: BorderRadius.circular(6),
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1031,8 +1031,8 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                   ),
                   const SizedBox(height: 12),
 
-                  // API-avainkenttä
-                  if (_naytaApiKeyKentta) ...[
+                  // API key field
+                  if (_showApiKeyField) ...[
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
@@ -1063,7 +1063,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                               ),
                               const SizedBox(width: 8),
                               ElevatedButton(
-                                onPressed: () => _tallennaApiKey(_apiKeyCtrl.text),
+                                onPressed: () => _saveApiKey(_apiKeyCtrl.text),
                                 child: const Text('Tallenna'),
                               ),
                             ],
@@ -1074,26 +1074,26 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                     const SizedBox(height: 12),
                   ],
 
-                  // Oma vapaa kysymys tekstistä tai äänellä
+                  // Custom free-form question about the text via typing or voice
                   Row(
                     children: [
                       Expanded(
                         child: TextField(
-                          controller: _kysymysCtrl,
+                          controller: _questionCtrl,
                           decoration: InputDecoration(
-                            hintText: 'Kysy tai puhu (${_valittuKieli.name})...',
+                            hintText: 'Kysy tai puhu (${_selectedLanguage.name})...',
                             isDense: true,
                             suffixIcon: IconButton(
                               icon: const Icon(Icons.mic, color: Colors.deepOrange),
                               tooltip: 'Äänisyöte (muunna tekstiksi)',
-                              onPressed: () => _avaaAanihaku(suoritaHakuValittomasti: false),
+                              onPressed: () => _openVoiceSearch(runSearchImmediately: false),
                             ),
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                           ),
                           onSubmitted: (val) {
                             if (val.trim().isNotEmpty) {
-                              _suoritaGeminiKysely(
-                                'Vastaa selkeästi kielellä ${_valittuKieli.name} (${_valittuKieli.country}) seuraavaan kysymykseen:\n${val.trim()}',
+                              _runGeminiQuery(
+                                'Vastaa selkeästi kielellä ${_selectedLanguage.name} (${_selectedLanguage.country}) seuraavaan kysymykseen:\n${val.trim()}',
                               );
                             }
                           },
@@ -1103,9 +1103,9 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                       IconButton.filled(
                         icon: const Icon(Icons.send, size: 18),
                         onPressed: () {
-                          if (_kysymysCtrl.text.trim().isNotEmpty) {
-                            _suoritaGeminiKysely(
-                              'Vastaa selkeästi kielellä ${_valittuKieli.name} (${_valittuKieli.country}) seuraavaan kysymykseen:\n${_kysymysCtrl.text.trim()}',
+                          if (_questionCtrl.text.trim().isNotEmpty) {
+                            _runGeminiQuery(
+                              'Vastaa selkeästi kielellä ${_selectedLanguage.name} (${_selectedLanguage.country}) seuraavaan kysymykseen:\n${_questionCtrl.text.trim()}',
                             );
                           }
                         },
@@ -1114,8 +1114,8 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Tekoälyn vastausalue
-                  if (_ladataan) ...[
+                  // AI response area
+                  if (_isLoading) ...[
                     Center(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 24.0),
@@ -1124,14 +1124,14 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                             const CircularProgressIndicator(),
                             const SizedBox(height: 12),
                             Text(
-                              'Tekoäly analysoi tekstiä (${_valittuKieli.flag} ${_valittuKieli.name})...',
+                              'Tekoäly analysoi tekstiä (${_selectedLanguage.flag} ${_selectedLanguage.name})...',
                               style: const TextStyle(color: Colors.grey),
                             ),
                           ],
                         ),
                       ),
                     ),
-                  ] else if (_virhe != null) ...[
+                  ] else if (_error != null) ...[
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(12),
@@ -1140,9 +1140,9 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                         border: Border.all(color: Colors.red.shade200),
                         borderRadius: BorderRadius.circular(8),
                       ),
-                      child: Text(_virhe!, style: TextStyle(color: Colors.red.shade800, fontSize: 13)),
+                      child: Text(_error!, style: TextStyle(color: Colors.red.shade800, fontSize: 13)),
                     ),
-                  ] else if (_vastaus.isNotEmpty) ...[
+                  ] else if (_answer.isNotEmpty) ...[
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(14),
@@ -1162,7 +1162,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                                   const Icon(Icons.auto_awesome, color: Colors.purple, size: 16),
                                   const SizedBox(width: 6),
                                   Text(
-                                    'Vastaus (${_valittuKieli.flag} ${_valittuKieli.name}):',
+                                    'Vastaus (${_selectedLanguage.flag} ${_selectedLanguage.name}):',
                                     style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 13,
@@ -1175,7 +1175,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                                 icon: const Icon(Icons.copy, size: 18),
                                 tooltip: 'Kopioi vastaus',
                                 onPressed: () {
-                                  Clipboard.setData(ClipboardData(text: _vastaus));
+                                  Clipboard.setData(ClipboardData(text: _answer));
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(content: Text('Vastaus kopioitu leikepöydälle')),
                                   );
@@ -1185,7 +1185,7 @@ class _TekoalyHakuSheetState extends State<TekoalyHakuSheet> {
                           ),
                           const Divider(),
                           SelectableText(
-                            _vastaus,
+                            _answer,
                             style: const TextStyle(fontSize: 14, height: 1.4),
                           ),
                           if (_totalTokens != null) ...[

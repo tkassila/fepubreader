@@ -18,15 +18,15 @@ void main() {
       expect(await exampleFile.exists(), isTrue);
 
       final content = await exampleFile.readAsString();
-      final catalog = CalibreMetadataService.parsiJson(content, sourceModifiedTimestamp: 123456);
+      final catalog = CalibreMetadataService.parseJson(content, sourceModifiedTimestamp: 123456);
 
       expect(catalog, isNotNull);
       expect(catalog!.schemaVersion, equals(1));
       expect(catalog.generatedBy, equals('ReceiveCalibreBooks'));
       expect(catalog.bookCount, equals(3));
 
-      // 1. PDF-kirja (HTML-kuvaus siivottu, pubDate -> vuosi 2011, ISBN, rating, kielet)
-      final spring = catalog.etsiKirjalle('Craig Walls - Spring in Action, Third Edition.pdf');
+      // 1. PDF book (HTML description cleaned, pubDate -> year 2011, ISBN, rating, languages)
+      final spring = catalog.findForBook('Craig Walls - Spring in Action, Third Edition.pdf');
       expect(spring, isNotNull);
       expect(spring!.title, equals('Spring in Action, Third Edition'));
       expect(spring.authorString, equals('Craig Walls'));
@@ -41,8 +41,8 @@ void main() {
       expect(spring.rating, equals(4.5));
       expect(spring.metadataSha256, isNotEmpty);
 
-      // 2. EPUB-kirja (sarja + sarjanumero 1.0 -> "1", suomen kieli)
-      final linna = catalog.etsiKirjalle('/storage/emulated/0/Books/Väinö Linna - Täällä Pohjantähden alla.epub');
+      // 2. EPUB book (series + series number 1.0 -> "1", Finnish language)
+      final linna = catalog.findForBook('/storage/emulated/0/Books/Väinö Linna - Täällä Pohjantähden alla.epub');
       expect(linna, isNotNull);
       expect(linna!.title, equals('Täällä Pohjantähden alla'));
       expect(linna.authorString, equals('Väinö Linna'));
@@ -52,15 +52,15 @@ void main() {
       expect(linna.languages, equals(['fin']));
       expect(linna.rating, equals(5.0));
 
-      // 3. MOBI -> EPUB -muunnoksen runko-osuma sekä kirjainkoosta riippumaton haku
-      final convertedEpub = catalog.etsiKirjalle('Tuntematon - Vanha muistiinpano.epub');
+      // 3. MOBI -> EPUB conversion stem match and case-insensitive lookup
+      final convertedEpub = catalog.findForBook('Tuntematon - Vanha muistiinpano.epub');
       expect(convertedEpub, isNotNull);
       expect(convertedEpub!.title, equals('Vanha muistiinpano'));
       expect(convertedEpub.publisher, equals('Tuntematon'));
       expect(convertedEpub.publishYear, equals(0));
       expect(convertedEpub.rating, isNull);
 
-      final caseInsensitive = catalog.etsiKirjalle('craig walls - spring in action, third edition.pdf');
+      final caseInsensitive = catalog.findForBook('craig walls - spring in action, third edition.pdf');
       expect(caseInsensitive?.title, equals('Spring in Action, Third Edition'));
     });
 
@@ -72,14 +72,14 @@ void main() {
         }
       });
 
-      // Puuttuva tiedosto -> palauttaa null (fallback kirjan sisäisiin metatietoihin)
-      expect(await CalibreMetadataService.lataaKansiosta(tempDir.path), isNull);
+      // Missing file -> returns null (fallback to book's embedded metadata)
+      expect(await CalibreMetadataService.loadFromFolder(tempDir.path), isNull);
 
-      // Kopioidaan esimerkki /Books/calibre_metadata.json -nimellä
+      // Copy example as /Books/calibre_metadata.json
       final exampleContent = await File('calibre_metadata.example.json').readAsString();
       await File(p.join(tempDir.path, 'calibre_metadata.json')).writeAsString(exampleContent);
 
-      final loaded = await CalibreMetadataService.lataaKansiosta(tempDir.path);
+      final loaded = await CalibreMetadataService.loadFromFolder(tempDir.path);
       expect(loaded, isNotNull);
       expect(loaded!.bookCount, equals(3));
       expect(loaded.sourceModifiedTimestamp, greaterThan(0));
@@ -87,10 +87,10 @@ void main() {
 
     test('sovellaCalibreMetatiedot säilyttää käyttäjän lukutiedot ja tukee hakua uusilla kentillä', () async {
       final exampleContent = await File('calibre_metadata.example.json').readAsString();
-      final catalog = CalibreMetadataService.parsiJson(exampleContent)!;
-      final meta = catalog.etsiKirjalle('Craig Walls - Spring in Action, Third Edition.pdf')!;
+      final catalog = CalibreMetadataService.parseJson(exampleContent)!;
+      final meta = catalog.findForBook('Craig Walls - Spring in Action, Third Edition.pdf')!;
 
-      final aiempi = IndexedBook(
+      final previous = IndexedBook(
         title: 'Vanha otsikko',
         path: '/Books/Craig Walls - Spring in Action, Third Edition.pdf',
         isPdf: true,
@@ -105,45 +105,45 @@ void main() {
         collections: const ['Ohjelmointi'],
       );
 
-      final paivitetty = IndexedBookScanner.sovellaCalibreMetatiedot(
+      final updated = IndexedBookScanner.applyCalibreMetadata(
         calibreMeta: meta,
-        path: aiempi.path,
+        path: previous.path,
         isPdf: true,
-        thumbnailPath: aiempi.thumbnailPath,
+        thumbnailPath: previous.thumbnailPath,
         fileModifiedTimestamp: 500000,
-        lastReadPage: aiempi.lastReadPage,
-        lastReadScrollRatio: aiempi.lastReadScrollRatio,
-        lastReadTimestamp: aiempi.lastReadTimestamp,
-        vanhaKirja: aiempi,
+        lastReadPage: previous.lastReadPage,
+        lastReadScrollRatio: previous.lastReadScrollRatio,
+        lastReadTimestamp: previous.lastReadTimestamp,
+        vanhaKirja: previous,
       );
 
-      // Calibren metatiedot päivittyivät
-      expect(paivitetty.title, equals('Spring in Action, Third Edition'));
-      expect(paivitetty.metadataSource, equals('calibre'));
-      expect(paivitetty.calibreMetadataSha256, equals(meta.metadataSha256));
-      expect(paivitetty.isbn, equals('9781935182351'));
-      expect(paivitetty.languages, equals(['eng']));
-      expect(paivitetty.rating, equals(4.5));
+      // Calibre metadata was updated
+      expect(updated.title, equals('Spring in Action, Third Edition'));
+      expect(updated.metadataSource, equals('calibre'));
+      expect(updated.calibreMetadataSha256, equals(meta.metadataSha256));
+      expect(updated.isbn, equals('9781935182351'));
+      expect(updated.languages, equals(['eng']));
+      expect(updated.rating, equals(4.5));
 
-      // Käyttäjän omat lukutiedot säilyivät koskemattomina
-      expect(paivitetty.lastReadPage, equals(42));
-      expect(paivitetty.readProgressRatio, equals(0.25));
-      expect(paivitetty.totalPages, equals(400));
-      expect(paivitetty.isFavorite, isTrue);
-      expect(paivitetty.collections, equals(['Ohjelmointi']));
+      // User's own reading data remained untouched
+      expect(updated.lastReadPage, equals(42));
+      expect(updated.readProgressRatio, equals(0.25));
+      expect(updated.totalPages, equals(400));
+      expect(updated.isFavorite, isTrue);
+      expect(updated.collections, equals(['Ohjelmointi']));
 
-      // JSON-serialisointi säilyttää uudet kentät
-      final roundTrip = IndexedBook.fromJson(paivitetty.toJson());
-      expect(roundTrip.description, equals(paivitetty.description));
+      // JSON serialization preserves the new fields
+      final roundTrip = IndexedBook.fromJson(updated.toJson());
+      expect(roundTrip.description, equals(updated.description));
       expect(roundTrip.isbn, equals('9781935182351'));
       expect(roundTrip.languages, equals(['eng']));
       expect(roundTrip.rating, equals(4.5));
       expect(roundTrip.metadataSource, equals('calibre'));
       expect(roundTrip.calibreMetadataSha256, equals(meta.metadataSha256));
 
-      // Hakusivun suodatus toimii myös kuvauksella, ISBN:llä ja kielellä
+      // Search page filtering also works with description, ISBN, and language
       expect(
-        BookSearchService.suodataKirjat(
+        BookSearchService.filterBooks(
           [roundTrip],
           const [
             BookSearchCriterion(field: BookMetaField.description, query: 'dependency injection'),
@@ -157,14 +157,14 @@ void main() {
 
     test('eriformaattinen käsin tuotu tiedosto (esim. .pdf) ei peri .epub-kirjan Calibre-metatietoja', () async {
       final exampleContent = await File('calibre_metadata.example.json').readAsString();
-      final catalog = CalibreMetadataService.parsiJson(exampleContent)!;
+      final catalog = CalibreMetadataService.parseJson(exampleContent)!;
 
-      // .mobi -> .epub muunnos täsmää edelleen
-      expect(catalog.etsiKirjalle('Tuntematon - Vanha muistiinpano.epub'), isNotNull);
+      // .mobi -> .epub conversion still matches
+      expect(catalog.findForBook('Tuntematon - Vanha muistiinpano.epub'), isNotNull);
 
-      // Mutta käsin tuotu PDF samalla rungolla kuin Calibren EPUB EI saa periä EPUBin metatietoja
+      // But a manually imported PDF with the same stem as a Calibre EPUB must NOT inherit the EPUB's metadata
       expect(
-        catalog.etsiKirjalle('Väinö Linna - Täällä Pohjantähden alla.pdf'),
+        catalog.findForBook('Väinö Linna - Täällä Pohjantähden alla.pdf'),
         isNull,
       );
     });
@@ -197,9 +197,9 @@ void main() {
       });
 
       SharedPreferences.setMockInitialValues({});
-      await BookStorageService.instance.alusta(booksDir.path);
+      await BookStorageService.instance.initialize(booksDir.path);
 
-      // 1. Luodaan /Books-kansioon Calibre-kirja + calibre_metadata.json
+      // 1. Create a Calibre book + calibre_metadata.json in the /Books folder
       const calibreFileName = 'Väinö Linna - Täällä Pohjantähden alla.epub';
       await File(p.join(booksDir.path, calibreFileName)).writeAsBytes(utf8.encode('dummy epub bytes'));
 
@@ -226,14 +226,14 @@ void main() {
       final metaFile = File(p.join(booksDir.path, CalibreMetadataService.metadataFileName));
       await metaFile.writeAsString(jsonEncode(calibreJsonV1));
 
-      // Alkuskannaus: Calibre-kirja saa metatiedot suoraan JSONista
-      final alkuKirjat = await IndexedBookScanner.synkronoiKirjahakemisto(booksDir.path);
-      expect(alkuKirjat, hasLength(1));
-      expect(alkuKirjat.first.title, equals('Täällä Pohjantähden alla'));
-      expect(alkuKirjat.first.author, equals('Väinö Linna'));
-      expect(alkuKirjat.first.metadataSource, equals('calibre'));
+      // Initial scan: Calibre book gets metadata directly from JSON
+      final initialBooks = await IndexedBookScanner.synkronoiKirjahakemisto(booksDir.path);
+      expect(initialBooks, hasLength(1));
+      expect(initialBooks.first.title, equals('Täällä Pohjantähden alla'));
+      expect(initialBooks.first.author, equals('Väinö Linna'));
+      expect(initialBooks.first.metadataSource, equals('calibre'));
 
-      // 2. Käyttäjä importtaa käsin uuden PDF-kirjan, jota ei ole calibre_metadata.json:ssa
+      // 2. User manually imports a new PDF book that is not in calibre_metadata.json
       final manualPdf = File(p.join(importSrcDir.path, 'Oma_Kasikirja.pdf'));
       await manualPdf.writeAsBytes(
         utf8.encode(
@@ -247,31 +247,31 @@ void main() {
         ),
       );
 
-      final importResult = await BookImportService.instance.tuoTiedostot(
+      final importResult = await BookImportService.instance.importFiles(
         tiedostoPolut: [manualPdf.path],
         kohdeHakemisto: booksDir.path,
-        nykyisetKirjat: alkuKirjat,
+        nykyisetKirjat: initialBooks,
       );
 
       expect(importResult.importedCount, equals(1));
       expect(importResult.skipped, isEmpty);
       expect(importResult.updatedBooks, hasLength(2));
 
-      final calibreKirja = importResult.updatedBooks.firstWhere(
+      final calibreBook = importResult.updatedBooks.firstWhere(
         (b) => p.basename(b.path) == calibreFileName,
       );
-      final kasinKirja = importResult.updatedBooks.firstWhere(
+      final manualBook = importResult.updatedBooks.firstWhere(
         (b) => p.basename(b.path) == 'Oma_Kasikirja.pdf',
       );
 
-      // Calibre-kirja säilyi koskemattomana ja käsin tuotu luki sisäiset PDF-metatiedot
-      expect(calibreKirja.metadataSource, equals('calibre'));
-      expect(calibreKirja.title, equals('Täällä Pohjantähden alla'));
-      expect(kasinKirja.metadataSource, equals('embedded'));
-      expect(kasinKirja.title, equals('Oma Kasikirja'));
-      expect(kasinKirja.author, equals('Matti Meikalainen'));
+      // Calibre book remained untouched and manually imported book read embedded PDF metadata
+      expect(calibreBook.metadataSource, equals('calibre'));
+      expect(calibreBook.title, equals('Täällä Pohjantähden alla'));
+      expect(manualBook.metadataSource, equals('embedded'));
+      expect(manualBook.title, equals('Oma Kasikirja'));
+      expect(manualBook.author, equals('Matti Meikalainen'));
 
-      // 3. Myöhemmin ReceiveCalibreBooks lähettää päivittyneen calibre_metadata.json:n
+      // 3. Later ReceiveCalibreBooks sends an updated calibre_metadata.json
       await Future.delayed(const Duration(milliseconds: 1100));
       final calibreJsonV2 = {
         'schemaVersion': 1,
@@ -295,25 +295,25 @@ void main() {
       };
       await metaFile.writeAsString(jsonEncode(calibreJsonV2));
 
-      // synkronoiKirjahakemisto havaitsee päivittyneen JSONin vaikka kirjatiedostot eivät muuttuneet
-      final synkKirjat = await IndexedBookScanner.synkronoiKirjahakemisto(booksDir.path);
-      expect(synkKirjat, hasLength(2));
+      // synkronoiKirjahakemisto detects the updated JSON even though book files did not change
+      final syncedBooks = await IndexedBookScanner.synkronoiKirjahakemisto(booksDir.path);
+      expect(syncedBooks, hasLength(2));
 
-      final paivitettyCalibre = synkKirjat.firstWhere(
+      final updatedCalibre = syncedBooks.firstWhere(
         (b) => p.basename(b.path) == calibreFileName,
       );
-      final sailytettyKasin = synkKirjat.firstWhere(
+      final keptManual = syncedBooks.firstWhere(
         (b) => p.basename(b.path) == 'Oma_Kasikirja.pdf',
       );
 
-      expect(paivitettyCalibre.title, equals('Täällä Pohjantähden alla (Uudistettu)'));
-      expect(paivitettyCalibre.tags, contains('Historia'));
-      expect(paivitettyCalibre.metadataSource, equals('calibre'));
+      expect(updatedCalibre.title, equals('Täällä Pohjantähden alla (Uudistettu)'));
+      expect(updatedCalibre.tags, contains('Historia'));
+      expect(updatedCalibre.metadataSource, equals('calibre'));
 
-      // Käsin tuotu kirja säilytti omat sisäiset metatietonsa
-      expect(sailytettyKasin.title, equals('Oma Kasikirja'));
-      expect(sailytettyKasin.author, equals('Matti Meikalainen'));
-      expect(sailytettyKasin.metadataSource, equals('embedded'));
+      // Manually imported book preserved its own embedded metadata
+      expect(keptManual.title, equals('Oma Kasikirja'));
+      expect(keptManual.author, equals('Matti Meikalainen'));
+      expect(keptManual.metadataSource, equals('embedded'));
     });
 
     test('tyhjennaKirjakansio poistaa sekä orvot metatiedot, orvot kirjatiedostot että calibre_metadata.json:n', () async {
@@ -343,18 +343,18 @@ void main() {
       });
 
       SharedPreferences.setMockInitialValues({});
-      await BookStorageService.instance.alusta(booksDir.path);
+      await BookStorageService.instance.initialize(booksDir.path);
 
-      // 1. Orpo kirjatiedosto levyllä, jolla EI ole metatietoa indeksissä
+      // 1. Orphan book file on disk with NO metadata in the index
       final orphanBookFile = File(p.join(booksDir.path, 'OrpoKirja.epub'));
       await orphanBookFile.writeAsBytes(utf8.encode('orphan epub'));
 
-      // 2. calibre_metadata.json levyllä
+      // 2. calibre_metadata.json on disk
       final metaJsonFile = File(p.join(booksDir.path, CalibreMetadataService.metadataFileName));
       await metaJsonFile.writeAsString('{"schemaVersion":1,"booksByFileName":{}}');
 
-      // 3. Orpo metatietue indeksissä, jonka kirjatiedostoa EI ole levyllä
-      await IndexedBookScanner.tallennaIndeksi([
+      // 3. Orphan metadata record in the index whose book file is NOT on disk
+      await IndexedBookScanner.saveIndex([
         IndexedBook(
           title: 'Kadonnut kirja',
           path: p.join(booksDir.path, 'EiOlemassa.pdf'),
@@ -364,10 +364,10 @@ void main() {
       ]);
       expect(await IndexedBookScanner.lueIndeksi(), hasLength(1));
 
-      // Tyhjennetään /Books ja indeksi
-      final poistettu = await IndexedBookScanner.tyhjennaKirjakansio(booksDir.path);
+      // Clear /Books and the index
+      final deletedCount = await IndexedBookScanner.clearBookFolder(booksDir.path);
 
-      expect(poistettu, equals(2));
+      expect(deletedCount, equals(2));
       expect(await orphanBookFile.exists(), isFalse);
       expect(await metaJsonFile.exists(), isFalse);
       expect(await IndexedBookScanner.lueIndeksi(), isEmpty);
@@ -403,12 +403,12 @@ void main() {
       });
 
       SharedPreferences.setMockInitialValues({});
-      await BookStorageService.instance.alusta(booksDir.path);
+      await BookStorageService.instance.initialize(booksDir.path);
 
       final bookFile = File(p.join(booksDir.path, 'TestiKirja.epub'));
       await bookFile.writeAsBytes(utf8.encode('epub'));
 
-      // Kirjoitetaan indeksi sekä uuteen että vanhaan (documents) hakemistoon
+      // Write the index to both the new and legacy (documents) directory
       final staleJson = jsonEncode([
         IndexedBook(
           title: 'Vanha Kirja',
@@ -424,9 +424,9 @@ void main() {
       final sub = IndexedBookScanner.scanEvents.listen(events.add);
       addTearDown(sub.cancel);
 
-      await IndexedBookScanner.tyhjennaKirjakansio(booksDir.path);
+      await IndexedBookScanner.clearBookFolder(booksDir.path);
 
-      // Kumpikaan indeksitiedosto ei jää jäljelle eikä _lueIndeksi palauta vanhaa kirjalistaa
+      // Neither index file remains and _lueIndeksi does not resurrect the old book list
       expect(await File(p.join(appSupportDir.path, 'kirja_indeksi.json')).exists(), isFalse);
       expect(await File(p.join(appDocsDir.path, 'kirja_indeksi.json')).exists(), isFalse);
       expect(await IndexedBookScanner.lueIndeksi(), isEmpty);
@@ -434,8 +434,8 @@ void main() {
       expect(events.last.books, isEmpty);
       expect(events.last.isScanning, isFalse);
 
-      // Myös kun kirjat poistetaan ulkoisesti /Books-kansiosta, synkronointi tyhjentää hyllyn heti
-      await IndexedBookScanner.tallennaIndeksi([
+      // Also when books are deleted externally from /Books, sync clears the shelf immediately
+      await IndexedBookScanner.saveIndex([
         IndexedBook(
           title: 'Ulkoisesti Poistettu',
           path: p.join(booksDir.path, 'Poistettu.epub'),
@@ -443,9 +443,9 @@ void main() {
           isPdf: false,
         ),
       ]);
-      expect(await IndexedBookScanner.tarkistaMuutoksetTaustalla(booksDir.path, await IndexedBookScanner.lueIndeksi()), isTrue);
-      final synkTulos = await IndexedBookScanner.synkronoiKirjahakemisto(booksDir.path);
-      expect(synkTulos, isEmpty);
+      expect(await IndexedBookScanner.checkForChangesInBackground(booksDir.path, await IndexedBookScanner.lueIndeksi()), isTrue);
+      final syncResult = await IndexedBookScanner.synkronoiKirjahakemisto(booksDir.path);
+      expect(syncResult, isEmpty);
       expect(await IndexedBookScanner.lueIndeksi(), isEmpty);
     });
   });

@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/indexed_book_scanner.dart';
 import 'book_storage_service.dart';
 
-/// Yksittäisen kirjan tallennettu lukukohta
+/// Saved reading position for a single book.
 class ReadingPosition {
   final String bookPath;
   final int pageNumber;
@@ -34,27 +34,27 @@ class ReadingPosition {
   );
 }
 
-/// Kirjakohtainen lukukohdan hallintapalvelu.
+/// Per-book reading position management service.
 ///
-/// LUKEMISEN AIKANA: Lukukohtaa päivitetään vain RAM-muistissa (0 levykirjoitusta),
-/// jotta vieritys ja sivunkäännöt pysyvät täysin sulavina ja levy ei kulu.
+/// DURING READING: The reading position is updated only in RAM (0 disk writes),
+/// keeping scrolling and page turns completely smooth and avoiding disk wear.
 ///
-/// LEVYLLE KIRJOITUS: Tiedot kirjoitetaan SharedPreferencesiin ja kirja_indeksi.jsoniin
-/// VASTA KUN KIRJASTA POISTUTAAN ULOS tai sovellus siirtyy taustalle.
+/// DISK WRITES: Data is written to SharedPreferences and kirja_indeksi.json
+/// ONLY WHEN LEAVING THE BOOK or when the app moves to the background.
 class ReadingPositionService {
-  // Välimuisti aktiiviselle lukukohdalle muistissa
-  static ReadingPosition? _muistissaOlevaKohta;
-  static bool _muistissaOliPdf = true;
-  static bool _onTallennettavaaLevylle = false;
+  // In-memory cache for the active reading position
+  static ReadingPosition? _cachedPosition;
+  static bool _cachedIsPdf = true;
+  static bool _hasUnsavedChanges = false;
 
   static String _hashPath(String path) {
-    final canonical = BookStorageService.normalisoiTunniste(path);
+    final canonical = BookStorageService.normalizeIdentifier(path);
     return sha256.convert(utf8.encode(canonical)).toString().substring(0, 32);
   }
 
-  /// Synkroninen haku suoraan SharedPreferencesistä koskematta aktiiviseen
-  /// muistivälimuistiin tai kirja_indeksi.jsoniin (käytetään esim. skannauksessa).
-  static ReadingPosition? haeTallennettuLukukohtaSynkronisesti(
+  /// Synchronous lookup directly from SharedPreferences without touching the active
+  /// in-memory cache or kirja_indeksi.json (used e.g. during scanning).
+  static ReadingPosition? getSavedPositionSync(
     String bookPath,
     SharedPreferences prefs,
   ) {
@@ -76,33 +76,33 @@ class ReadingPositionService {
     return null;
   }
 
-  /// Hakee tallennetun lukukohdan suoraan SharedPreferencesistä koskematta
-  /// aktiiviseen muistivälimuistiin tai kirja_indeksi.jsoniin.
-  static Future<ReadingPosition?> haeTallennettuLukukohtaPrefseista(
+  /// Fetches the saved reading position directly from SharedPreferences without
+  /// touching the active in-memory cache or kirja_indeksi.json.
+  static Future<ReadingPosition?> getSavedPositionFromPrefs(
     String bookPath, {
     SharedPreferences? prefs,
   }) async {
     try {
       final resolvedPrefs = prefs ?? await SharedPreferences.getInstance();
-      return haeTallennettuLukukohtaSynkronisesti(bookPath, resolvedPrefs);
+      return getSavedPositionSync(bookPath, resolvedPrefs);
     } catch (_) {
       return null;
     }
   }
 
-  /// Hakee kyseisen kirjan viimeisimmän tallennetun lukukohdan.
-  /// Tarkistaa ensin nopean muistivälimuistin, sitten SharedPreferencesin ja lopuksi kirjahyllyn indeksin.
-  static Future<ReadingPosition> haeLukukohta(
+  /// Fetches the latest saved reading position for the given book.
+  /// Checks the fast in-memory cache first, then SharedPreferences, and finally the bookshelf index.
+  static Future<ReadingPosition> getPosition(
     String bookPath, {
     int oletusSivu = 1,
     double oletusScrollRatio = 0.0,
   }) async {
-    // 1. Tarkistetaan muistivälimuisti
-    if (_muistissaOlevaKohta != null && _muistissaOlevaKohta!.bookPath == bookPath) {
-      return _muistissaOlevaKohta!;
+    // 1. Check in-memory cache
+    if (_cachedPosition != null && _cachedPosition!.bookPath == bookPath) {
+      return _cachedPosition!;
     }
 
-    // 2. Haetaan SharedPreferencesistä
+    // 2. Read from SharedPreferences
     try {
       final prefs = await SharedPreferences.getInstance();
       final key = _hashPath(bookPath);
@@ -118,26 +118,26 @@ class ReadingPositionService {
           scrollOffsetRatio: scroll ?? oletusScrollRatio,
           timestamp: time ?? 0,
         );
-        _muistissaOlevaKohta = pos;
+        _cachedPosition = pos;
         return pos;
       }
     } catch (_) {}
 
-    // 3. Toissijainen haku indeksoiduista kirjoista
+    // 3. Fallback lookup from indexed books
     try {
-      final indeksi = await IndexedBookScanner.lueIndeksi();
-      final kirja = indeksi.cast<IndexedBook?>().firstWhere(
+      final index = await IndexedBookScanner.lueIndeksi();
+      final book = index.cast<IndexedBook?>().firstWhere(
             (k) => k?.path == bookPath,
             orElse: () => null,
           );
-      if (kirja != null && kirja.lastReadPage > 0) {
+      if (book != null && book.lastReadPage > 0) {
         final pos = ReadingPosition(
           bookPath: bookPath,
-          pageNumber: kirja.lastReadPage,
-          scrollOffsetRatio: kirja.lastReadScrollRatio,
-          timestamp: kirja.lastReadTimestamp,
+          pageNumber: book.lastReadPage,
+          scrollOffsetRatio: book.lastReadScrollRatio,
+          timestamp: book.lastReadTimestamp,
         );
-        _muistissaOlevaKohta = pos;
+        _cachedPosition = pos;
         return pos;
       }
     } catch (_) {}
@@ -150,9 +150,9 @@ class ReadingPositionService {
     );
   }
 
-  /// Päivittää lukukohdan AINOASTAAN RAM-muistissa lukemisen aikana (0 levykirjoitusta).
-  /// Tämä takaa viiveettömän lukukokemuksen ja estää levyn kuormittamisen.
-  static void paivitaLukukohtaMuistissa({
+  /// Updates the reading position in RAM ONLY during reading (0 disk writes).
+  /// This ensures a lag-free reading experience and prevents disk thrashing.
+  static void updatePositionInMemory({
     required String bookPath,
     required int pageNumber,
     double scrollOffsetRatio = 0.0,
@@ -161,25 +161,25 @@ class ReadingPositionService {
     final clampedRatio = scrollOffsetRatio.clamp(0.0, 1.0);
     final clampedPage = pageNumber > 0 ? pageNumber : 1;
 
-    _muistissaOlevaKohta = ReadingPosition(
+    _cachedPosition = ReadingPosition(
       bookPath: bookPath,
       pageNumber: clampedPage,
       scrollOffsetRatio: clampedRatio,
       timestamp: DateTime.now().millisecondsSinceEpoch,
     );
-    _muistissaOliPdf = isPdf;
-    _onTallennettavaaLevylle = true;
+    _cachedIsPdf = isPdf;
+    _hasUnsavedChanges = true;
   }
 
-  /// Yhteensopivuusmetodi aiemmille kutsuille: päivittää vain RAM-muistiin.
-  static void tallennaLukukohtaDebounced({
+  /// Compatibility method for previous callers: updates RAM only.
+  static void savePositionDebounced({
     required String bookPath,
     required int pageNumber,
     double scrollOffsetRatio = 0.0,
     required bool isPdf,
     Duration delay = const Duration(milliseconds: 500),
   }) {
-    paivitaLukukohtaMuistissa(
+    updatePositionInMemory(
       bookPath: bookPath,
       pageNumber: pageNumber,
       scrollOffsetRatio: scrollOffsetRatio,
@@ -187,15 +187,15 @@ class ReadingPositionService {
     );
   }
 
-  /// Yhteensopivuusmetodi: ohjaa muistipäivitykseen (tai levylle vain jos erikseen pyydetään).
-  static Future<void> tallennaLukukohta({
+  /// Compatibility method: forwards to in-memory update (or writes to disk only if explicitly requested).
+  static Future<void> savePosition({
     required String bookPath,
     required int pageNumber,
     double scrollOffsetRatio = 0.0,
     required bool isPdf,
     bool paivitaIndeksiTiedosto = false,
   }) async {
-    paivitaLukukohtaMuistissa(
+    updatePositionInMemory(
       bookPath: bookPath,
       pageNumber: pageNumber,
       scrollOffsetRatio: scrollOffsetRatio,
@@ -203,39 +203,39 @@ class ReadingPositionService {
     );
 
     if (paivitaIndeksiTiedosto) {
-      await tallennaLevylle();
+      await saveToDisk();
     }
   }
 
-  /// Kirjoittaa lukukohdan levylle (SharedPreferences + kirja_indeksi.json)
-  /// VASTA KUN KIRJASTA POISTUTAAN tai sovellus siirtyy taustalle.
-  static Future<void> tallennaLevylle({
+  /// Writes the reading position to disk (SharedPreferences + kirja_indeksi.json)
+  /// ONLY WHEN LEAVING THE BOOK or when the app moves to the background.
+  static Future<void> saveToDisk({
     String? bookPath,
     int? pageNumber,
     double? scrollOffsetRatio,
     bool? isPdf,
   }) async {
     if (bookPath != null && pageNumber != null) {
-      paivitaLukukohtaMuistissa(
+      updatePositionInMemory(
         bookPath: bookPath,
         pageNumber: pageNumber,
         scrollOffsetRatio: scrollOffsetRatio ?? 0.0,
-        isPdf: isPdf ?? _muistissaOliPdf,
+        isPdf: isPdf ?? _cachedIsPdf,
       );
     }
 
-    if (_muistissaOlevaKohta == null || !_onTallennettavaaLevylle) return;
+    if (_cachedPosition == null || !_hasUnsavedChanges) return;
 
-    final pos = _muistissaOlevaKohta!;
+    final pos = _cachedPosition!;
     final path = pos.bookPath;
     final page = pos.pageNumber;
     final ratio = pos.scrollOffsetRatio;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final oliPdf = isPdf ?? _muistissaOliPdf;
+    final wasPdf = isPdf ?? _cachedIsPdf;
 
-    _onTallennettavaaLevylle = false;
+    _hasUnsavedChanges = false;
 
-    // 1. Kirjoitetaan SharedPreferences levylle
+    // 1. Write to SharedPreferences
     try {
       final prefs = await SharedPreferences.getInstance();
       final key = _hashPath(path);
@@ -247,13 +247,13 @@ class ReadingPositionService {
       await prefs.setString('viimeksi_luettu_polku', path);
       await prefs.setInt('viimeksi_luettu_sivu', page);
       await prefs.setDouble('viimeksi_luettu_offset', ratio);
-      await prefs.setBool('viimeksi_luettu_olipdf', oliPdf);
+      await prefs.setBool('viimeksi_luettu_olipdf', wasPdf);
       await prefs.setInt('viimeksi_luettu_aikaleima', now);
     } catch (_) {}
 
-    // 2. Päivitetään kirjahyllyn kirja_indeksi.json levylle
+    // 2. Update the bookshelf's kirja_indeksi.json on disk
     try {
-      await IndexedBookScanner.paivitaLukutilanne(
+      await IndexedBookScanner.updateReadingStatus(
         path,
         page,
         scrollRatio: ratio,
@@ -261,14 +261,14 @@ class ReadingPositionService {
     } catch (_) {}
   }
 
-  /// Huuhtelee muistitilan ja kirjoittaa levylle heti poistuttaessa.
-  static Future<void> huuhteleJaTallenna({
+  /// Flushes the in-memory state and writes to disk immediately on exit.
+  static Future<void> flushAndSave({
     required String bookPath,
     required int pageNumber,
     double scrollOffsetRatio = 0.0,
     required bool isPdf,
   }) async {
-    await tallennaLevylle(
+    await saveToDisk(
       bookPath: bookPath,
       pageNumber: pageNumber,
       scrollOffsetRatio: scrollOffsetRatio,
@@ -276,11 +276,11 @@ class ReadingPositionService {
     );
   }
 
-  /// Poistaa kirjan tallennetun lukukohdan SharedPreferencesistä ja muistista
-  static Future<void> poistaLukukohta(String bookPath) async {
-    if (_muistissaOlevaKohta != null && _muistissaOlevaKohta!.bookPath == bookPath) {
-      _muistissaOlevaKohta = null;
-      _onTallennettavaaLevylle = false;
+  /// Deletes the saved reading position for a book from SharedPreferences and memory.
+  static Future<void> deletePosition(String bookPath) async {
+    if (_cachedPosition != null && _cachedPosition!.bookPath == bookPath) {
+      _cachedPosition = null;
+      _hasUnsavedChanges = false;
     }
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -289,8 +289,8 @@ class ReadingPositionService {
       await prefs.remove('readpos_scroll_$key');
       await prefs.remove('readpos_time_$key');
 
-      final viimeisin = prefs.getString('viimeksi_luettu_polku');
-      if (viimeisin == bookPath) {
+      final lastRead = prefs.getString('viimeksi_luettu_polku');
+      if (lastRead == bookPath) {
         await prefs.remove('viimeksi_luettu_polku');
         await prefs.remove('viimeksi_luettu_sivu');
         await prefs.remove('viimeksi_luettu_offset');

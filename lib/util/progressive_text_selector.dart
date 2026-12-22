@@ -66,7 +66,7 @@ class TextSelectionScope {
       final pText = rawParas[i].trim();
       if (pText.isEmpty) continue;
 
-      // Etsitään lauseet: päättyvät pisteeseen, huutomerkkiin tai kysymysmerkkiin
+      // Find sentences: end with a period, exclamation mark, or question mark
       final sentenceRegex = RegExp(r'[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$');
       final matches = sentenceRegex.allMatches(pText);
       List<String> sentences = [];
@@ -96,7 +96,7 @@ class ProgressiveTextSelector {
   bool _hasActiveSelection = false;
   DateTime _lastLongPressTime = DateTime.fromMillisecondsSinceEpoch(0);
 
-  // Tarkka merkkipohjainen valintatila (EPUB + PDF + sana/lause/kappale/otsikon kappaleet + << / >> -siirrot)
+  // Exact character-based selection state (EPUB + PDF + word/sentence/paragraph/heading sections + << / >> shifts)
   String _rangeFullText = '';
   List<({int start, int end})> _words = const [];
   List<({int start, int end})> _sentences = const [];
@@ -168,14 +168,14 @@ class ProgressiveTextSelector {
     return true;
   }
 
-  /// Jakaa tekstin kappaleisiin tyhjien rivien (`\n\s*\n`) perusteella,
-  /// tai jos tyhjiä rivejä ei ole (esim. EPUB-tekstierottelu), kappaleen
-  /// lopettavien rivinvaihtojen ja otsikoiden perusteella.
+  /// Splits text into paragraphs based on blank lines (`\n\s*\n`),
+  /// or if there are no blank lines (e.g. EPUB text extraction), based on
+  /// paragraph-ending line breaks and headings.
   static List<({int start, int end})> _tokenizeParagraphs(String text) {
     final res = <({int start, int end})>[];
     final sepRegex = RegExp(r'\n\s*\n+');
 
-    void lisaaTrimmatty(int rawStart, int rawEnd) {
+    void addTrimmed(int rawStart, int rawEnd) {
       int a = rawStart;
       int b = rawEnd;
       while (a < b && text[a].trim().isEmpty) {
@@ -193,17 +193,17 @@ class ProgressiveTextSelector {
       int pos = 0;
       for (final m in sepRegex.allMatches(text)) {
         if (m.start > pos) {
-          lisaaTrimmatty(pos, m.start);
+          addTrimmed(pos, m.start);
         }
         pos = m.end;
       }
       if (pos < text.length) {
-        lisaaTrimmatty(pos, text.length);
+        addTrimmed(pos, text.length);
       }
       return res;
     }
 
-    // Yksittäisillä rivinvaihdoilla eroteltu teksti (esim. EPUB valmisteleTekstiPuheeksi)
+    // Text separated by single line breaks (e.g. EPUB text prepared for TTS)
     int paraStart = 0;
     int lineStart = 0;
     while (lineStart < text.length) {
@@ -241,19 +241,19 @@ class ProgressiveTextSelector {
       }
 
       if (breakAfterLine) {
-        lisaaTrimmatty(paraStart, lineEnd);
+        addTrimmed(paraStart, lineEnd);
         paraStart = nextStart;
       }
       lineStart = nextStart;
     }
     if (paraStart < text.length) {
-      lisaaTrimmatty(paraStart, text.length);
+      addTrimmed(paraStart, text.length);
     }
     return res;
   }
 
-  /// Ryhmittelee tekstin otsikoittain (`otsikon kappaleet`): kukin otsikko ja
-  /// sitä seuraavat leipätekstikappaleet muodostavat yhden valintayksikön.
+  /// Groups text by headings (heading sections): each heading and the
+  /// body paragraphs following it form a single selection unit.
   static List<({int start, int end})> _tokenizeHeadingSections(
     String text,
     List<({int start, int end})> paragraphs,
@@ -277,7 +277,7 @@ class ProgressiveTextSelector {
         if (rest.isNotEmpty &&
             _isHeadingLine(firstLine) &&
             RegExp(r'^[\p{Lu}\p{N}"\x27«(]', unicode: true).hasMatch(rest)) {
-          // Otsikkorivi ja leipäteksti samassa kappalelohkossa
+          // Heading line and body text in the same paragraph block
           if (!prevWasHeading) {
             headingStarts.add(p.start);
           }
@@ -302,7 +302,7 @@ class ProgressiveTextSelector {
 
     final res = <({int start, int end})>[];
     if (paragraphs.first.start < headingStarts.first) {
-      // Ennen ensimmäistä otsikkoa olevat kappaleet omana alkulohkonaan
+      // Paragraphs before the first heading as their own opening section
       int endBefore = paragraphs.first.end;
       for (final p in paragraphs) {
         if (p.start < headingStarts.first) {
@@ -334,9 +334,9 @@ class ProgressiveTextSelector {
         : res;
   }
 
-  /// Jakaa tekstin lauseisiin niin, että yksittäinen rivinvaihto (`\n`) ei
-  /// katkaise lausetta kesken rivin — lause päättyy vasta lauseenlopetusmerkkiin
-  /// (`.`, `!`, `?`, `…`) tai kappaleenvaihtoon.
+  /// Splits text into sentences so that a single line break (`\n`) does not
+  /// break a sentence mid-line — a sentence ends only at sentence-ending
+  /// punctuation (`.`, `!`, `?`, `…`) or a paragraph break.
   static List<({int start, int end})> _tokenizeSentences(
     String text,
     List<({int start, int end})> paragraphs,
@@ -344,7 +344,7 @@ class ProgressiveTextSelector {
     final res = <({int start, int end})>[];
     const closingChars = '"\'”’)]»';
 
-    void lisaaTrimmatty(int rawStart, int rawEnd) {
+    void addTrimmed(int rawStart, int rawEnd) {
       int a = rawStart;
       int b = rawEnd;
       while (a < b && text[a].trim().isEmpty) {
@@ -364,7 +364,7 @@ class ProgressiveTextSelector {
       while (i < para.end) {
         final ch = text[i];
         if (ch == '.' || ch == '!' || ch == '?' || ch == '…') {
-          // Ohitetaan desimaaliluvut ja versionumerot esim. 3.14
+          // Skip decimal numbers and version numbers, e.g. 3.14
           if (ch == '.' &&
               i > para.start &&
               i + 1 < para.end &&
@@ -373,13 +373,13 @@ class ProgressiveTextSelector {
             i++;
             continue;
           }
-          // Ohitetaan numeroitu otsikko-/listanumero lauseen alussa esim. "1. Introduction"
+          // Skip numbered heading/list numbers at the start of a sentence, e.g. "1. Introduction"
           if (ch == '.' &&
               RegExp(r'^\d{1,3}$').hasMatch(text.substring(sentStart, i).trim())) {
             i++;
             continue;
           }
-          // Kulutetaan peräkkäiset pisteet/merkinnät (esim. "..." tai "?!") ja sulkevat lainausmerkit
+          // Consume consecutive dots/punctuation (e.g. "..." or "?!") and closing quotes
           int endIdx = i + 1;
           while (endIdx < para.end &&
               (text[endIdx] == '.' ||
@@ -391,9 +391,9 @@ class ProgressiveTextSelector {
           while (endIdx < para.end && closingChars.contains(text[endIdx])) {
             endIdx++;
           }
-          // Lause päättyy, jos lopetusmerkin jälkeen on välilyönti/rivinvaihto tai kappaleen loppu
+          // A sentence ends if followed by whitespace/newline or end of paragraph
           if (endIdx >= para.end || text[endIdx].trim().isEmpty) {
-            lisaaTrimmatty(sentStart, endIdx);
+            addTrimmed(sentStart, endIdx);
             sentStart = endIdx;
             i = endIdx;
             continue;
@@ -402,15 +402,15 @@ class ProgressiveTextSelector {
         i++;
       }
       if (sentStart < para.end) {
-        lisaaTrimmatty(sentStart, para.end);
+        addTrimmed(sentStart, para.end);
       }
     }
     return res;
   }
 
-  /// Alustaa merkkialuevalinnan annetusta tekstistä (`fullText`) ja maalatusta
-  /// tekstinpätkästä (`selectedText`). Tukee laajennusta (`+ Laajenna` / `>`),
-  /// supistusta (`- Vähennä` / `<`) ja siirtoa (`<<` / `>>`) saman yksikön verran.
+  /// Initializes a character-range selection from the given [fullText] and
+  /// highlighted [selectedText]. Supports expanding (`+ Expand` / `>`),
+  /// shrinking (`- Shrink` / `<`), and shifting (`<<` / `>>`) by the same unit.
   ProgressiveSelectionResult? initFromSelection({
     required String fullText,
     required String selectedText,
@@ -435,7 +435,7 @@ class ProgressiveTextSelector {
     int selStart = -1;
     int selEnd = -1;
 
-    // 1. Jos hintOffset on annettu ja osuu lähelle selectedTextiä, haetaan lähin osuma
+    // 1. If hintOffset is provided and near selectedText, pick the closest match
     final lowerFull = fullText.toLowerCase();
     final needle = cleanSel.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
     final firstWord = needle.split(' ').first;
@@ -495,8 +495,8 @@ class ProgressiveTextSelector {
     return _buildRangeResult();
   }
 
-  /// Vaihtaa loogisen valintayksikön (`sana`, `lause`, `kappale`, `otsikon kappaleet`)
-  /// säilyttäen valinnan alkukohdan ja valiten yhden uuden yksikön tästä kohdasta.
+  /// Switches the logical selection unit (word, sentence, paragraph, heading section),
+  /// preserving the selection start position and selecting one new unit from there.
   ProgressiveSelectionResult? setSelectionUnit(SelectionUnit unit) {
     if (!_hasRangeSelection || _words.isEmpty) return null;
     if (_unitMode == unit) return _buildRangeResult();
@@ -516,7 +516,7 @@ class ProgressiveTextSelector {
     return _buildRangeResult();
   }
 
-  /// Lisää valittujen yksiköiden määrää yhdellä (`>` / `+ Laajenna`).
+  /// Increases the number of selected units by one (`>` / `+ Expand`).
   ProgressiveSelectionResult? expandSelection() {
     if (!_hasRangeSelection || _words.isEmpty) return null;
     final list = _unitListForMode;
@@ -530,7 +530,7 @@ class ProgressiveTextSelector {
     return _buildRangeResult();
   }
 
-  /// Vähentää valittujen yksiköiden määrää yhdellä (`<` / `Vähennä`).
+  /// Decreases the number of selected units by one (`<` / `Shrink`).
   ProgressiveSelectionResult? shrinkSelection() {
     if (!_hasRangeSelection || _words.isEmpty) return null;
     if (_unitEnd > _unitStart) {
@@ -539,7 +539,7 @@ class ProgressiveTextSelector {
     return _buildRangeResult();
   }
 
-  /// Siirtää valittua kohtaa saman yksikön verran vasemmalle (`<<`).
+  /// Shifts the selected range left by the same unit count (`<<`).
   ProgressiveSelectionResult? shiftSelectionLeft() {
     if (!_hasRangeSelection) return null;
     final spanCount = (_unitEnd - _unitStart + 1).clamp(1, 999);
@@ -551,7 +551,7 @@ class ProgressiveTextSelector {
     return _buildRangeResult();
   }
 
-  /// Siirtää valittua kohtaa saman yksikön verran oikealle (`>>`).
+  /// Shifts the selected range right by the same unit count (`>>`).
   ProgressiveSelectionResult? shiftSelectionRight() {
     if (!_hasRangeSelection) return null;
     final list = _unitListForMode;
@@ -630,7 +630,7 @@ class ProgressiveTextSelector {
     );
   }
 
-  /// Valitsee heti tasan 1 lauseen kohdistuskohdasta (tuplatapautus tai 1. pitkä painallus)
+  /// Immediately selects exactly 1 sentence at the focus position (double-tap or 1st long press)
   ProgressiveSelectionResult selectSentence({
     required TextSelectionScope scope,
     int? focusParagraphIndex,
@@ -655,9 +655,9 @@ class ProgressiveTextSelector {
     return _buildResult(scope);
   }
 
-  /// Laajentaa valintaa [+] askeleella:
-  /// Lausemoodissa: +2 ympäröivää lausetta (tai koko kappale)
-  /// Kappalemoodissa: +2 ympäröivää kappaletta
+  /// Expands the selection by one [+] step:
+  /// In sentence mode: +2 surrounding sentences (or the whole paragraph)
+  /// In paragraph mode: +2 surrounding paragraphs
   ProgressiveSelectionResult expand({required TextSelectionScope scope}) {
     if (scope.paragraphs.isEmpty) return _emptyResult();
     if (!_hasActiveSelection) {
@@ -688,9 +688,9 @@ class ProgressiveTextSelector {
     return _buildResult(scope);
   }
 
-  /// Supistaa valintaa [–] askeleella:
-  /// Kappalemoodissa: supistaa kappaleita tai palaa lausemoodiin
-  /// Lausemoodissa: supistaa 2 lausetta
+  /// Shrinks the selection by one [–] step:
+  /// In paragraph mode: shrinks paragraphs or returns to sentence mode
+  /// In sentence mode: shrinks by 2 sentences
   ProgressiveSelectionResult shrink({required TextSelectionScope scope}) {
     if (scope.paragraphs.isEmpty) return _emptyResult();
     if (!_hasActiveSelection) return _emptyResult();
@@ -702,7 +702,7 @@ class ProgressiveTextSelector {
         _startParagraphIndex = (_startParagraphIndex + 1).clamp(0, _endParagraphIndex);
         _endParagraphIndex = (_endParagraphIndex - 1).clamp(_startParagraphIndex, scope.paragraphs.length - 1);
       } else {
-        // Palataan lausemoodiin
+        // Return to sentence mode
         _isParagraphMode = false;
         _startSentenceIndex = 0;
         _endSentenceIndex = (p.sentences.length - 1).clamp(0, p.sentences.length - 1);
@@ -717,7 +717,7 @@ class ProgressiveTextSelector {
     return _buildResult(scope);
   }
 
-  /// Käsittelee peräkkäiset painallukset
+  /// Handles consecutive long presses
   ProgressiveSelectionResult processLongPress({
     required TextSelectionScope scope,
     int? focusParagraphIndex,
@@ -798,8 +798,8 @@ class ProgressiveTextSelector {
     );
   }
 
-  /// Laskee valitun tekstin koon ja muodostaa ilmoitustekstin
-  static String muodostaIlmoitusteksti(String text) {
+  /// Computes the size of the selected text and builds the notice string
+  static String buildNoticeText(String text) {
     final clean = text.trim();
     if (clean.isEmpty) return 'Ei valintaa';
 
@@ -823,7 +823,7 @@ class ProgressiveTextSelector {
   }
 }
 
-/// Kelluva lausesäätimen ja pikatoimintojen ohjauspaneeli näytön alareunaan
+/// Floating sentence selector and quick-action control panel at the bottom of the screen
 class SelectionControlPanel extends StatelessWidget {
   final ProgressiveSelectionResult? result;
   final ValueChanged<SelectionUnit>? onUnitChanged;
@@ -1000,7 +1000,7 @@ class SelectionControlPanel extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Ylärivi: Valintatieto ja sulkupainike
+                // Top row: selection info and close button
                 Row(
                   children: [
                     const Icon(Icons.format_quote_rounded, color: Colors.amberAccent, size: 20),
@@ -1027,7 +1027,7 @@ class SelectionControlPanel extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
 
-                // Keskirivi: <<  <  [yksikkö]  >  >>  sekä  - Vähennä / + Laajenna
+                // Middle row: <<  <  [unit]  >  >>  and  - Shrink / + Expand
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                   decoration: BoxDecoration(
@@ -1102,7 +1102,7 @@ class SelectionControlPanel extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
 
-                // Alarivi: Pikatoiminnot (Kopioi, Verkkohaku, Tekoäly, Käännä, Lue tästä, Kirjanmerkki, Metaotsikkoon)
+                // Bottom row: quick actions (Copy, Web search, AI, Translate, Read from here, Bookmark, Meta title)
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
@@ -1213,7 +1213,7 @@ class _ActionButton extends StatelessWidget {
   }
 }
 
-/// Yhteensopivuusluokka vanhalle ilmoitukselle
+/// Compatibility widget for the legacy selection notice overlay
 class SelectionNoticeOverlay extends StatelessWidget {
   final String? noticeText;
   final VoidCallback? onTap;

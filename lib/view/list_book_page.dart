@@ -7,7 +7,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
-// Tuodaan aiemmin luodut palveluluokat ja lukunäkymät
+// Import previously created service classes and reader views
 import '../data/indexed_book_scanner.dart';
 import '../util/app_locale_service.dart';
 import '../util/backup_service.dart';
@@ -58,20 +58,20 @@ class ListBookPage extends StatefulWidget {
 }
 
 class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver {
-  List<IndexedBook> _kirjat = [];
+  List<IndexedBook> _books = [];
   List<SkippedBook> _skippedBooks = [];
-  bool _ladataanAluksi = true;
-  bool _skannaaTaustalla = false;
-  bool _tarkistaaResumessa = false;
+  bool _isInitialLoading = true;
+  bool _isScanningInBackground = false;
+  bool _isCheckingOnResume = false;
   StreamSubscription<BookScanEvent>? _scanSubscription;
   BookScanEvent? _activeScanEvent;
 
-  // Lajittelu, lukutila-suodatus ja omat kokoelmat
+  // Sorting, reading status filtering, and user collections
   BookSortCriteria _selectedSort = BookSortCriteria.lastRead;
   bool _sortAscending = false;
   BookshelfStatusFilter _statusFilter = BookshelfStatusFilter.all;
   String? _selectedCollection;
-  List<String> _omatKokoelmat = [];
+  List<String> _userCollections = [];
   static const String _collectionsPrefKey = 'user_book_collections_v1';
 
   @override
@@ -80,77 +80,77 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     WidgetsBinding.instance.addObserver(this);
     BookImportService.instance.progressNotifier.addListener(_onImportProgressChanged);
     _scanSubscription = IndexedBookScanner.scanEvents.listen(_onBookScanEvent);
-    _lataaOmatKokoelmat();
-    _kaynnistaAutomaattinenLataus();
+    _loadUserCollections();
+    _startAutomaticLoad();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _tarkistaMuutoksetPaluussa();
+      _checkForChangesOnResume();
     }
   }
 
-  /// Kun käyttäjä palaa sovellukseen toisesta sovelluksesta (esim. tiedostonhallinta
-  /// tai ReceiveCalibreBooks tyhjensi/muutti /Books-kansiota), tarkistetaan muutokset
-  /// ja synkronoidaan kirjahylly automaattisesti.
-  Future<void> _tarkistaMuutoksetPaluussa() async {
+  /// When the user returns to the app from another app (e.g., a file manager
+  /// or ReceiveCalibreBooks cleared/modified the /Books folder), check for
+  /// changes and automatically sync the bookshelf.
+  Future<void> _checkForChangesOnResume() async {
     if (!mounted ||
-        _skannaaTaustalla ||
-        _tarkistaaResumessa ||
+        _isScanningInBackground ||
+        _isCheckingOnResume ||
         BookImportService.instance.isImporting) {
       return;
     }
-    // Jos päällä on kirjan lukunäkymä tms., ei synkronoida taustalla kesken lukemisen
+    // If a book reader view or similar is on top, don't sync in the background while reading
     if (ModalRoute.of(context)?.isCurrent != true) return;
 
-    _tarkistaaResumessa = true;
+    _isCheckingOnResume = true;
     try {
-      final bool muuttui = await IndexedBookScanner.tarkistaMuutoksetTaustalla(
+      final bool hasChanged = await IndexedBookScanner.checkForChangesInBackground(
         widget.directoryPath,
-        _kirjat,
+        _books,
       );
-      if (muuttui && mounted && !_skannaaTaustalla && !BookImportService.instance.isImporting) {
-        await _kaynnistaAutomaattinenLataus();
+      if (hasChanged && mounted && !_isScanningInBackground && !BookImportService.instance.isImporting) {
+        await _startAutomaticLoad();
       }
     } catch (_) {
     } finally {
-      _tarkistaaResumessa = false;
+      _isCheckingOnResume = false;
     }
   }
 
-  Future<void> _lataaOmatKokoelmat() async {
+  Future<void> _loadUserCollections() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getStringList(_collectionsPrefKey) ?? [];
       if (mounted) {
         setState(() {
-          _omatKokoelmat = List<String>.from(saved);
+          _userCollections = List<String>.from(saved);
         });
       }
     } catch (_) {}
   }
 
-  Future<void> _tallennaOmatKokoelmat() async {
+  Future<void> _saveUserCollections() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(_collectionsPrefKey, _omatKokoelmat);
+      await prefs.setStringList(_collectionsPrefKey, _userCollections);
     } catch (_) {}
   }
 
-  List<String> _haeKaikkiKokoelmat() {
-    final Set<String> all = {..._omatKokoelmat};
-    for (final k in _kirjat) {
-      all.addAll(k.collections);
+  List<String> _getAllCollections() {
+    final Set<String> all = {..._userCollections};
+    for (final book in _books) {
+      all.addAll(book.collections);
     }
     final list = all.where((s) => s.trim().isNotEmpty).toList()
       ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     return list;
   }
 
-  Future<void> _luoUusiKokoelmaDialogi() async {
+  Future<void> _showNewCollectionDialog() async {
     final ctrl = TextEditingController();
-    final nimi = await showDialog<String>(
+    final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Uusi kokoelma / hylly'),
@@ -173,32 +173,32 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       ),
     );
     Future.delayed(const Duration(milliseconds: 250), ctrl.dispose);
-    if (nimi != null && nimi.isNotEmpty && mounted) {
-      if (!_omatKokoelmat.contains(nimi)) {
+    if (name != null && name.isNotEmpty && mounted) {
+      if (!_userCollections.contains(name)) {
         setState(() {
-          _omatKokoelmat.add(nimi);
-          _selectedCollection = nimi;
+          _userCollections.add(name);
+          _selectedCollection = name;
           _statusFilter = BookshelfStatusFilter.all;
         });
-        await _tallennaOmatKokoelmat();
+        await _saveUserCollections();
       } else {
         setState(() {
-          _selectedCollection = nimi;
+          _selectedCollection = name;
           _statusFilter = BookshelfStatusFilter.all;
         });
       }
     }
   }
 
-  Future<void> _vieVarmuuskopio() async {
+  Future<void> _exportBackup() async {
     try {
-      final jsonStr = await BookBackupService.luoVarmuuskopioJson(kirjat: _kirjat);
+      final jsonStr = await BookBackupService.createBackupJson(kirjat: _books);
       final now = DateTime.now();
       String pad(int n) => n.toString().padLeft(2, '0');
       final fileName =
           'fepubreader_backup_${now.year}${pad(now.month)}${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}.json';
 
-      String? tallennettuPolku;
+      String? savedPath;
       try {
         final Uri? savedUri = await FilePicker.saveFile(
           dialogTitle: 'Tallenna varmuuskopio (JSON)',
@@ -207,21 +207,21 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           bytes: Uint8List.fromList(utf8.encode(jsonStr)),
         );
         if (savedUri != null) {
-          tallennettuPolku = savedUri.toString();
+          savedPath = savedUri.toString();
         }
       } catch (_) {}
 
-      if (tallennettuPolku == null || tallennettuPolku.isEmpty) {
-        final filesDir = await IndexedBookScanner.haeSovelluksenFilesHakemisto();
+      if (savedPath == null || savedPath.isEmpty) {
+        final filesDir = await IndexedBookScanner.getAppFilesDirectory();
         final fallbackFile = File(p.join(filesDir.path, fileName));
         await fallbackFile.writeAsString(jsonStr);
-        tallennettuPolku = fallbackFile.path;
+        savedPath = fallbackFile.path;
       }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Varmuuskopio tallennettu: $tallennettuPolku'),
+            content: Text('Varmuuskopio tallennettu: $savedPath'),
             backgroundColor: Colors.green.shade700,
             duration: const Duration(seconds: 5),
             action: SnackBarAction(
@@ -246,7 +246,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _palautaVarmuuskopio() async {
+  Future<void> _restoreBackup() async {
     try {
       final List<PlatformFile> files = await FilePicker.pickFiles(
         dialogTitle: 'Valitse fepubreader-varmuuskopiotiedosto (.json)',
@@ -259,17 +259,17 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       if (pickedPath == null || pickedPath.isEmpty) return;
       final jsonStr = await File(pickedPath).readAsString();
 
-      final tulos = await BookBackupService.palautaVarmuuskopioJson(jsonStr);
-      await _lataaOmatKokoelmat();
-      final paivitetty = await IndexedBookScanner.lueIndeksi();
+      final result = await BookBackupService.restoreBackupJson(jsonStr);
+      await _loadUserCollections();
+      final updatedBooks = await IndexedBookScanner.lueIndeksi();
       if (mounted) {
         setState(() {
-          _kirjat = paivitetty;
+          _books = updatedBooks;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Varmuuskopio palautettu: ${tulos.booksUpdated} kirjaa, ${tulos.prefsCount} asetusta/lukukohtaa.',
+              'Varmuuskopio palautettu: ${result.booksUpdated} kirjaa, ${result.prefsCount} asetusta/lukukohtaa.',
             ),
             backgroundColor: Colors.green.shade700,
             duration: const Duration(seconds: 4),
@@ -291,11 +291,11 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
   void _onBookScanEvent(BookScanEvent event) {
     if (!mounted) return;
     setState(() {
-      if (event.latestScannedBook != null || !event.isScanning || _kirjat.isEmpty) {
-        _kirjat = List.from(event.books);
+      if (event.latestScannedBook != null || !event.isScanning || _books.isEmpty) {
+        _books = List.from(event.books);
       }
-      _ladataanAluksi = false;
-      _skannaaTaustalla = event.isScanning;
+      _isInitialLoading = false;
+      _isScanningInBackground = event.isScanning;
       _activeScanEvent = event.isScanning ? event : null;
     });
   }
@@ -303,7 +303,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
   void _onImportProgressChanged() {
     final progress = BookImportService.instance.progressNotifier.value;
     if (progress != null && !progress.isRunning && mounted) {
-      _kaynnistaAutomaattinenLataus();
+      _startAutomaticLoad();
     }
   }
 
@@ -315,50 +315,50 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     super.dispose();
   }
 
-  // Kaksivaiheinen automaattinen lataus:
-  // 1. Näytetään tallennettu kirja_indeksi.json välittömästi ilman koko ruudun jumitusta.
-  // 2. Synkronoidaan /Books-hakemisto taustalla ja päivitetään kirjat eventeinä heti hyllyyn.
-  Future<void> _kaynnistaAutomaattinenLataus() async {
-    final vanhaIndeksi = await IndexedBookScanner.lueIndeksi();
+  // Two-phase automatic load:
+  // 1. Display the saved kirja_indeksi.json immediately without blocking the UI.
+  // 2. Sync the /Books directory in the background and update the shelf as scan events arrive.
+  Future<void> _startAutomaticLoad() async {
+    final oldIndex = await IndexedBookScanner.lueIndeksi();
 
     if (mounted) {
       setState(() {
-        _kirjat = vanhaIndeksi;
-        _ladataanAluksi = false;
-        _skannaaTaustalla = true;
+        _books = oldIndex;
+        _isInitialLoading = false;
+        _isScanningInBackground = true;
       });
     }
 
     if (Platform.isAndroid &&
         !BookStorageService.instance.isSafMode &&
-        !await PermissionHelper.onkoTallennustilaOikeus()) {
-      await PermissionHelper.pyydaTallennustilaOikeus();
+        !await PermissionHelper.hasStoragePermission()) {
+      await PermissionHelper.requestStoragePermission();
     }
 
     try {
-      final paivitettyLista =
+      final updatedList =
           await IndexedBookScanner.synkronoiKirjahakemisto(widget.directoryPath);
 
       if (mounted) {
         setState(() {
-          _kirjat = paivitettyLista;
-          _skannaaTaustalla = false;
+          _books = updatedList;
+          _isScanningInBackground = false;
           _activeScanEvent = null;
         });
       }
     } catch (e) {
-      debugPrint('Virhe kirjahyllyn automaattilatauksessa: $e');
+      debugPrint('Error during automatic bookshelf load: $e');
       if (mounted) {
         setState(() {
-          _skannaaTaustalla = false;
+          _isScanningInBackground = false;
           _activeScanEvent = null;
         });
       }
     }
   }
 
-  // Valikko uusien kirjojen tuomiseen: valinta paikallisen tallennustilan ja Google Driven välillä
-  Future<void> _lisaaUusiaKirjoja() async {
+  // Menu for importing new books: choose between local storage and Google Drive
+  Future<void> _showAddBooksSheet() async {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -386,7 +386,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                     tooltip: 'Käyttöohje',
                     onPressed: () {
                       Navigator.pop(ctx);
-                      _naytaKayttoohje();
+                      _showHelpDialog();
                     },
                   ),
                   IconButton(
@@ -401,7 +401,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
               ),
               const SizedBox(height: 12),
 
-              // OSA 1: PAIKALLINEN TALLENNUSTILA
+              // SECTION 1: LOCAL STORAGE
               Container(
                 decoration: BoxDecoration(
                   color: Colors.blue.shade50.withValues(alpha: 0.6),
@@ -434,7 +434,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () {
                         Navigator.pop(ctx);
-                        _tuoPaikallisestaTallennustilasta(isFolder: false);
+                        _importFromLocalStorage(isFolder: false);
                       },
                     ),
                     const Divider(height: 1, indent: 56),
@@ -448,7 +448,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () {
                         Navigator.pop(ctx);
-                        _tuoPaikallisestaTallennustilasta(isFolder: true);
+                        _importFromLocalStorage(isFolder: true);
                       },
                     ),
                   ],
@@ -457,7 +457,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
 
               const SizedBox(height: 12),
 
-              // OSA 2: GOOGLE DRIVE JA JÄRJESTELMÄN TALLENNUSTILA
+              // SECTION 2: GOOGLE DRIVE AND SYSTEM STORAGE
               Container(
                 decoration: BoxDecoration(
                   color: Colors.green.shade50.withValues(alpha: 0.6),
@@ -490,7 +490,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () {
                         Navigator.pop(ctx);
-                        _tuoGoogleDrivesta(isFolder: false);
+                        _importFromGoogleDrive(isFolder: false);
                       },
                     ),
                     const Divider(height: 1, indent: 56),
@@ -504,7 +504,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () {
                         Navigator.pop(ctx);
-                        _tuoGoogleDrivesta(isFolder: true);
+                        _importFromGoogleDrive(isFolder: true);
                       },
                     ),
                   ],
@@ -519,14 +519,14 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     );
   }
 
-  // 1A. Tuonti paikallisesta tallennustilasta (sisäisen muistin selain + Valmis-painonappi)
-  Future<void> _tuoPaikallisestaTallennustilasta({required bool isFolder}) async {
-    // Puhtaassa SAF-tilassa ilman laajaa levyoikeutta käytetään järjestelmän tiedostovalitsinta
+  // 1A. Import from local storage (internal storage browser + Done button)
+  Future<void> _importFromLocalStorage({required bool isFolder}) async {
+    // In pure SAF mode without broad storage permission, fall back to the system file picker
     if (Platform.isAndroid &&
         BookStorageService.instance.isSafMode &&
-        !await PermissionHelper.onkoTallennustilaOikeus()) {
+        !await PermissionHelper.hasStoragePermission()) {
       if (!mounted) return;
-      await _tuoGoogleDrivesta(isFolder: isFolder);
+      await _importFromGoogleDrive(isFolder: isFolder);
       return;
     }
 
@@ -541,7 +541,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       );
 
       if (selectedPaths != null && selectedPaths.isNotEmpty) {
-        await _suoritaTiedostojenTuonti(selectedPaths);
+        await _executeFileImport(selectedPaths);
       }
     } else {
       final String? selectedFolder = await Navigator.push<String>(
@@ -552,13 +552,13 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       );
 
       if (selectedFolder != null && selectedFolder.isNotEmpty) {
-        await _suoritaKansionTuonti(selectedFolder);
+        await _executeFolderImport(selectedFolder);
       }
     }
   }
 
-  // 1B. Tuonti Google Drivesta / Järjestelmän selaimesta + Valmis-painonappi
-  Future<void> _tuoGoogleDrivesta({required bool isFolder}) async {
+  // 1B. Import from Google Drive / system browser + Done confirmation button
+  Future<void> _importFromGoogleDrive({required bool isFolder}) async {
     if (!isFolder) {
       final List<PlatformFile> files = await FilePicker.pickFiles(
         type: FileType.custom,
@@ -569,8 +569,8 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       final paths = files.map((f) => f.path).whereType<String>().toList();
       if (paths.isEmpty) return;
 
-      // Näytetään valitut tiedostot ja Valmis-vahvistuspainike
-      final bool? vahvistettu = await showDialog<bool>(
+      // Show selected files and Done confirmation button
+      final bool? confirmed = await showDialog<bool>(
         context: context,
         builder: (dlgCtx) => AlertDialog(
           title: Row(
@@ -615,15 +615,15 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         ),
       );
 
-      if (vahvistettu == true) {
-        await _suoritaTiedostojenTuonti(paths);
+      if (confirmed == true) {
+        await _executeFileImport(paths);
       }
     } else {
       final String? selectedDir = await FilePicker.getDirectoryPath();
       if (selectedDir == null || selectedDir.isEmpty || !mounted) return;
 
-      // Näytetään valittu kansio ja Valmis-vahvistuspainike
-      final bool? vahvistettu = await showDialog<bool>(
+      // Show selected folder and Done confirmation button
+      final bool? confirmed = await showDialog<bool>(
         context: context,
         builder: (dlgCtx) => AlertDialog(
           title: Row(
@@ -661,22 +661,22 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         ),
       );
 
-      if (vahvistettu == true) {
-        await _suoritaKansionTuonti(selectedDir);
+      if (confirmed == true) {
+        await _executeFolderImport(selectedDir);
       }
     }
   }
 
-  Future<void> _suoritaTiedostojenTuonti(List<String> paths) async {
-    final importResult = await BookImportService.instance.tuoTiedostot(
+  Future<void> _executeFileImport(List<String> paths) async {
+    final importResult = await BookImportService.instance.importFiles(
       tiedostoPolut: paths,
       kohdeHakemisto: widget.directoryPath,
-      nykyisetKirjat: _kirjat,
+      nykyisetKirjat: _books,
     );
 
     if (mounted) {
       setState(() {
-        _kirjat = importResult.updatedBooks;
+        _books = importResult.updatedBooks;
         _skippedBooks = List.from(importResult.skipped);
       });
 
@@ -687,21 +687,21 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       }
 
       if (importResult.skipped.isNotEmpty) {
-        _naytaSkippedBooksSivu();
+        _showSkippedBooksPage();
       }
     }
   }
 
-  Future<void> _suoritaKansionTuonti(String folderPath) async {
-    final importResult = await BookImportService.instance.tuoKansiosta(
+  Future<void> _executeFolderImport(String folderPath) async {
+    final importResult = await BookImportService.instance.importFromFolder(
       lahdeKansio: folderPath,
       kohdeHakemisto: widget.directoryPath,
-      nykyisetKirjat: _kirjat,
+      nykyisetKirjat: _books,
     );
 
     if (mounted) {
       setState(() {
-        _kirjat = importResult.updatedBooks;
+        _books = importResult.updatedBooks;
         _skippedBooks = List.from(importResult.skipped);
       });
 
@@ -712,74 +712,74 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       }
 
       if (importResult.skipped.isNotEmpty) {
-        _naytaSkippedBooksSivu();
+        _showSkippedBooksPage();
       }
     }
   }
 
-  Future<void> _avaaKirja(IndexedBook kirja) async {
-    final pos = await ReadingPositionService.haeLukukohta(
-      kirja.path,
-      oletusSivu: kirja.lastReadPage,
-      oletusScrollRatio: kirja.lastReadScrollRatio,
+  Future<void> _openBook(IndexedBook book) async {
+    final pos = await ReadingPositionService.getPosition(
+      book.path,
+      oletusSivu: book.lastReadPage,
+      oletusScrollRatio: book.lastReadScrollRatio,
     );
     if (!mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => kirja.isPdf
-            ? PdfLukuruutu(
-                tiedostoPolku: kirja.path,
+        builder: (context) => book.isPdf
+            ? PdfReaderPage(
+                tiedostoPolku: book.path,
                 aloitusSivu: pos.pageNumber,
               )
-            : EpubLukuruutu(
-                tiedostoPolku: kirja.path,
+            : EpubReaderPage(
+                tiedostoPolku: book.path,
                 aloitusSivu: pos.pageNumber,
                 aloitusScrollRatio: pos.scrollOffsetRatio,
               ),
       ),
     );
-    final indeksi = await IndexedBookScanner.lueIndeksi();
+    final index = await IndexedBookScanner.lueIndeksi();
     if (!mounted) return;
     setState(() {
-      _kirjat = indeksi;
+      _books = index;
     });
   }
 
-  /// Avaa erillisen metatietohakusivun. Jos käyttäjä avaa kirjan hakusivulta
-  /// pitkällä painalluksella, avataan kirja suoraan tästä niin, että kirjasta
-  /// poistuttaessa palataan normaalisti kirjahyllyyn.
-  Future<void> _avaaHakusivu() async {
-    final IndexedBook? valittuKirja = await Navigator.push<IndexedBook>(
+  /// Opens the dedicated metadata search page. If the user opens a book from the
+  /// search page with a long press, open it directly from here so leaving the
+  /// reader returns normally to the bookshelf.
+  Future<void> _openSearchPage() async {
+    final IndexedBook? selectedBook = await Navigator.push<IndexedBook>(
       context,
       MaterialPageRoute(
         builder: (context) => BookSearchPage(
-          kirjat: _kirjat,
-          kaikkiKokoelmat: _haeKaikkiKokoelmat(),
-          onKirjaPaivitetty: (paivitetty) {
+          kirjat: _books,
+          kaikkiKokoelmat: _getAllCollections(),
+          onKirjaPaivitetty: (updated) {
             if (!mounted) return;
             setState(() {
-              final idx = _kirjat.indexWhere((k) => k.path == paivitetty.path);
+              final idx = _books.indexWhere((k) => k.path == updated.path);
               if (idx != -1) {
-                _kirjat[idx] = paivitetty;
+                _books[idx] = updated;
               }
             });
           },
-          onKirjaPoistettu: (poistettu) {
+          onKirjaPoistettu: (deleted) {
             if (!mounted) return;
             setState(() {
-              _kirjat.removeWhere((k) => k.path == poistettu.path);
+              _books.removeWhere((k) => k.path == deleted.path);
             });
           },
         ),
       ),
     );
-    if (valittuKirja != null && mounted) {
-      await _avaaKirja(valittuKirja);
+    if (selectedBook != null && mounted) {
+      await _openBook(selectedBook);
     }
   }
 
-  void _naytaSkippedBooksSivu() {
+  void _showSkippedBooksPage() {
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -788,7 +788,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     );
   }
 
-  void _naytaKayttoohje() {
+  void _showHelpDialog() {
     showDialog<void>(
       context: context,
       builder: (dlgCtx) => ValueListenableBuilder<String>(
@@ -832,18 +832,18 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                   items: [
                     DropdownMenuItem<String>(
                       value: 'auto',
-                      child: Text(AppLocaleService.valikonKielinimi('auto', activeLang)),
+                      child: Text(AppLocaleService.menuLanguageName('auto', activeLang)),
                     ),
                     ...AppLocaleService.supportedLanguages.map(
                       (code) => DropdownMenuItem<String>(
                         value: code,
-                        child: Text(AppLocaleService.valikonKielinimi(code, activeLang)),
+                        child: Text(AppLocaleService.menuLanguageName(code, activeLang)),
                       ),
                     ),
                   ],
                   onChanged: (val) {
                     if (val != null) {
-                      AppLocaleService.asetaKieli(val);
+                      AppLocaleService.setLanguage(val);
                     }
                   },
                 ),
@@ -881,10 +881,10 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     );
   }
 
-  // Asetukset ja ylläpito -dialogi
-  void _avaaAsetukset() {
-    BookTtsService.haePuhenopeus();
-    BookTtsService.haePidetaankoNayttoPaalla();
+  // Settings and maintenance dialog
+  void _openSettings() {
+    BookTtsService.loadSpeechRate();
+    BookTtsService.loadKeepScreenOn();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -916,7 +916,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                       tooltip: AppLocaleService.t('helpTooltip', activeLang),
                       onPressed: () {
                         Navigator.pop(ctx);
-                        _naytaKayttoohje();
+                        _showHelpDialog();
                       },
                     ),
                     IconButton(
@@ -927,7 +927,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                   ],
                 ),
                 const Divider(),
-                // Sovelluksen kielen valinta (Automaattinen / fi / en / de / fr / sv / es)
+                // App language selection (Auto / fi / en / de / fr / sv / es)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10.0),
                   child: DropdownButtonFormField<String>(
@@ -941,23 +941,23 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                     items: [
                       DropdownMenuItem<String>(
                         value: 'auto',
-                        child: Text(AppLocaleService.valikonKielinimi('auto', activeLang)),
+                        child: Text(AppLocaleService.menuLanguageName('auto', activeLang)),
                       ),
                       ...AppLocaleService.supportedLanguages.map(
                         (code) => DropdownMenuItem<String>(
                           value: code,
-                          child: Text(AppLocaleService.valikonKielinimi(code, activeLang)),
+                          child: Text(AppLocaleService.menuLanguageName(code, activeLang)),
                         ),
                       ),
                     ],
                     onChanged: (val) {
                       if (val != null) {
-                        AppLocaleService.asetaKieli(val);
+                        AppLocaleService.setLanguage(val);
                       }
                     },
                   ),
                 ),
-              // Hakemistotiedot ja hybriditallennustila (SAF / Suoraluku)
+              // Directory info and hybrid storage mode (SAF / direct access)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
@@ -983,7 +983,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                         const SizedBox(width: 6),
                         const Text('Kirjakansio (/Books):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                         const Spacer(),
-                        Text('${_kirjat.length} kirjaa', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blueAccent, fontSize: 13)),
+                        Text('${_books.length} kirjaa', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blueAccent, fontSize: 13)),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -1047,7 +1047,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                   : 'Valitse kansio (SAF)',
                             ),
                             onPressed: () async {
-                              final ok = await BookStorageService.instance.valitseSafKansio();
+                              final ok = await BookStorageService.instance.selectSafFolder();
                               if (!ctx.mounted) return;
                               Navigator.pop(ctx);
                               if (ok && mounted) {
@@ -1057,7 +1057,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                     backgroundColor: Colors.teal.shade700,
                                   ),
                                 );
-                                _kaynnistaAutomaattinenLataus();
+                                _startAutomaticLoad();
                               }
                             },
                           ),
@@ -1071,7 +1071,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                               icon: const Icon(Icons.sd_storage, size: 16),
                               label: const Text('Käytä suoralukua (/Books)'),
                               onPressed: () async {
-                                final ok = await BookStorageService.instance.vaihdaSuoralukuun();
+                                final ok = await BookStorageService.instance.switchToDirectAccess();
                                 if (!ctx.mounted) return;
                                 Navigator.pop(ctx);
                                 if (ok && mounted) {
@@ -1080,7 +1080,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                       content: Text('Vaihdettu suoralukuun (/Books).'),
                                     ),
                                   );
-                                  _kaynnistaAutomaattinenLataus();
+                                  _startAutomaticLoad();
                                 }
                               },
                             ),
@@ -1091,30 +1091,30 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                 ),
               ),
               const SizedBox(height: 12),
-              // 2) Puhenopeuden säätöliukujana, näytönpito ja yhtenäiset TTS-asetukset
-              BookTtsService.rakennaPuhenopeusSaadin(),
+              // 2) Speech rate slider, keep screen on, and unified TTS settings
+              BookTtsService.buildSpeechRateSlider(),
               const SizedBox(height: 6),
-              BookTtsService.rakennaNaytonPitoKytkin(),
+              BookTtsService.buildKeepScreenOnSwitch(),
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
                   icon: const Icon(Icons.record_voice_over, size: 18),
                   label: const Text('Puheasetukset, kieli ja ääni (TTS)...'),
                   onPressed: () async {
-                    final current = await BookTtsService.haeOletusTtsKieli();
+                    final current = await BookTtsService.getDefaultTtsLanguage();
                     if (!ctx.mounted) return;
-                    final valittu = await BookTtsService.avaaKielivalitsin(
+                    final selected = await BookTtsService.openLanguageSelector(
                       ctx,
                       nykyinenKoodi: current,
                     );
-                    if (valittu != null) {
-                      await BookTtsService.asetaOletusTtsKieli(valittu);
+                    if (selected != null) {
+                      await BookTtsService.setDefaultTtsLanguage(selected);
                     }
                   },
                 ),
               ),
               const SizedBox(height: 8),
-              // Toiminto 1: Metatietojen ja kansikuvien haku /Books-kirjoista
+              // Action 1: Fetch metadata and cover images from /Books
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -1160,7 +1160,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                             ),
                             onPressed: () {
                               Navigator.pop(ctx);
-                              _ajaMetatiedotUudelleen(pakotaKaikki: false);
+                              _refreshMetadata(forceAll: false);
                             },
                           ),
                         ),
@@ -1180,7 +1180,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                             ),
                             onPressed: () {
                               Navigator.pop(ctx);
-                              _ajaMetatiedotUudelleen(pakotaKaikki: true);
+                              _refreshMetadata(forceAll: true);
                             },
                           ),
                         ),
@@ -1190,7 +1190,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                 ),
               ),
               const Divider(),
-              // Toiminto 1b: Varmuuskopiointi ja palautus (JSON)
+              // Action 1b: Backup and restore (JSON)
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -1232,7 +1232,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                             label: const Text('Vie JSON', style: TextStyle(fontSize: 12)),
                             onPressed: () {
                               Navigator.pop(ctx);
-                              _vieVarmuuskopio();
+                              _exportBackup();
                             },
                           ),
                         ),
@@ -1248,7 +1248,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                             label: const Text('Palauta JSON', style: TextStyle(fontSize: 12)),
                             onPressed: () {
                               Navigator.pop(ctx);
-                              _palautaVarmuuskopio();
+                              _restoreBackup();
                             },
                           ),
                         ),
@@ -1258,7 +1258,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                 ),
               ),
               const Divider(),
-              // Toiminto 2: Kirjat-hakemiston tyhjennys
+              // Action 2: Clear the /Books directory
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -1296,7 +1296,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                         label: const Text('Tyhjennä /Books...'),
                         onPressed: () {
                           Navigator.pop(ctx);
-                          _vahvistaJaTyhjennaKirjat();
+                          _confirmAndClearBooks();
                         },
                       ),
                     ),
@@ -1312,11 +1312,11 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     );
   }
 
-  // Suorittaa metatietojen ja kansikuvien haun joko vain puuttuville tai kaikille /Books-kirjoille
-  Future<void> _ajaMetatiedotUudelleen({required bool pakotaKaikki}) async {
-    if (pakotaKaikki) {
+  // Fetches metadata and cover images either only for books missing them or for all books in /Books
+  Future<void> _refreshMetadata({required bool forceAll}) async {
+    if (forceAll) {
       if (!mounted) return;
-      final bool? vahvistettu = await showDialog<bool>(
+      final bool? confirmed = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (dlgCtx) => AlertDialog(
@@ -1351,15 +1351,15 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         ),
       );
 
-      if (vahvistettu != true) return;
+      if (confirmed != true) return;
     }
 
-    // 1. Varmistetaan tallennustilaoikeus (SAF-lupa tai suoralukuoikeus)
-    final bool onOikeus = BookStorageService.instance.isSafMode
-        ? await BookStorageService.instance.onkoKirjakansioKaytettavissa()
-        : await PermissionHelper.pyydaTallennustilaOikeus();
-    if (!onOikeus && mounted) {
-      final String? valinta = await showDialog<String>(
+    // 1. Ensure storage access permission (SAF grant or direct read permission)
+    final bool hasPermission = BookStorageService.instance.isSafMode
+        ? await BookStorageService.instance.isBookFolderAccessible()
+        : await PermissionHelper.requestStoragePermission();
+    if (!hasPermission && mounted) {
+      final String? choice = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           icon: const Icon(Icons.folder_special, color: Colors.amber, size: 40),
@@ -1393,10 +1393,10 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         ),
       );
 
-      if (valinta == 'saf') {
-        final safOk = await BookStorageService.instance.valitseSafKansio();
+      if (choice == 'saf') {
+        final safOk = await BookStorageService.instance.selectSafFolder();
         if (!safOk) return;
-      } else if (valinta == 'settings') {
+      } else if (choice == 'settings') {
         await openAppSettings();
         return;
       } else {
@@ -1407,13 +1407,13 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     if (!mounted) return;
 
     setState(() {
-      _skannaaTaustalla = true;
+      _isScanningInBackground = true;
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          pakotaKaikki
+          forceAll
               ? 'Luetaan kaikkien kirjojen metatiedot ja kansikuvat uudelleen hakemistosta ${widget.directoryPath}...'
               : 'Haetaan puuttuvat metatiedot ja kansikuvat hakemistosta ${widget.directoryPath}...',
         ),
@@ -1422,21 +1422,21 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     );
 
     try {
-      final tulos = await IndexedBookScanner.odotaUudelleenSkannaus(
+      final result = await IndexedBookScanner.odotaUudelleenSkannaus(
         widget.directoryPath,
-        pakotaUudelleenSkannaus: pakotaKaikki,
+        pakotaUudelleenSkannaus: forceAll,
       );
 
       if (mounted) {
         setState(() {
-          _kirjat = tulos;
-          _skannaaTaustalla = false;
+          _books = result;
+          _isScanningInBackground = false;
         });
 
-        if (tulos.isNotEmpty) {
+        if (result.isNotEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Metatiedot luettu onnistuneesti (${tulos.length} kirjaa löydetty /Books-kansiosta)!'),
+              content: Text('Metatiedot luettu onnistuneesti (${result.length} kirjaa löydetty /Books-kansiosta)!'),
               backgroundColor: Colors.green.shade700,
             ),
           );
@@ -1453,7 +1453,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     } catch (e) {
       if (mounted) {
         setState(() {
-          _skannaaTaustalla = false;
+          _isScanningInBackground = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1465,9 +1465,9 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     }
   }
 
-  // Varoitus ja Kyllä / Ei -varmistus /Books-hakemiston tyhjennykselle
-  Future<void> _vahvistaJaTyhjennaKirjat() async {
-    final bool? vahvistus = await showDialog<bool>(
+  // Warning and Yes/No confirmation for clearing the /Books directory
+  Future<void> _confirmAndClearBooks() async {
+    final bool? confirmed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (dialogCtx) => AlertDialog(
@@ -1486,7 +1486,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
               style: TextStyle(fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
-            Text('• Kaikki ${_kirjat.length} kirjaa (.pdf ja .epub)'),
+            Text('• Kaikki ${_books.length} kirjaa (.pdf ja .epub)'),
             const Text('• Kaikki ohjelman files-hakemiston hyllytiedot ja kansikuvat'),
             const SizedBox(height: 12),
             Container(
@@ -1533,25 +1533,25 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       ),
     );
 
-    if (vahvistus != true || !mounted) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
-      _skannaaTaustalla = true;
+      _isScanningInBackground = true;
     });
 
-    int poistetut = 0;
+    int deletedCount = 0;
     try {
-      poistetut = await IndexedBookScanner.tyhjennaKirjakansio(widget.directoryPath);
-      BookSearchService.nollaaIstunto();
+      deletedCount = await IndexedBookScanner.clearBookFolder(widget.directoryPath);
+      BookSearchService.clearSession();
     } finally {
       if (mounted) {
         setState(() {
-          _kirjat = [];
+          _books = [];
           _skippedBooks = [];
           _selectedCollection = null;
           _statusFilter = BookshelfStatusFilter.all;
           _activeScanEvent = null;
-          _skannaaTaustalla = false;
+          _isScanningInBackground = false;
         });
       }
     }
@@ -1559,64 +1559,64 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('/Books-kansio tyhjennetty ($poistetut tiedostoa poistettu).'),
+          content: Text('/Books-kansio tyhjennetty ($deletedCount tiedostoa poistettu).'),
           backgroundColor: Colors.red.shade700,
         ),
       );
     }
   }
 
-  // Vahvistusdialogi yksittäisen kirjan poistolle (Kyllä / Ei)
-  Future<void> _vahvistaJaPoistaKirja(IndexedBook kirja) async {
-    final bool poistettu = await BookItemDialogs.vahvistaJaPoistaKirja(context, kirja);
-    if (poistettu && mounted) {
+  // Confirmation dialog for deleting a single book (Yes / No)
+  Future<void> _confirmAndDeleteBook(IndexedBook book) async {
+    final bool deleted = await BookItemDialogs.vahvistaJaPoistaKirja(context, book);
+    if (deleted && mounted) {
       setState(() {
-        _kirjat.removeWhere((k) => k.path == kirja.path);
+        _books.removeWhere((k) => k.path == book.path);
       });
     }
   }
 
-  // Kirjan tietojen muokkausdialogi (esim. kun PDF:stä puuttuu kirjailija, sarja tai tagit)
-  Future<void> _naytaMuokkausDialogi(IndexedBook kirja) async {
-    final bool tallennettu = await BookItemDialogs.naytaMuokkausDialogi(
+  // Edit dialog for book metadata (e.g., when a PDF is missing author, series, or tags)
+  Future<void> _showEditDialog(IndexedBook book) async {
+    final bool saved = await BookItemDialogs.naytaMuokkausDialogi(
       context,
-      kirja,
-      kaikkiKokoelmat: _haeKaikkiKokoelmat(),
+      book,
+      kaikkiKokoelmat: _getAllCollections(),
     );
-    if (tallennettu && mounted) {
+    if (saved && mounted) {
       setState(() {
-        final idx = _kirjat.indexWhere((k) => k.path == kirja.path);
+        final idx = _books.indexWhere((k) => k.path == book.path);
         if (idx != -1) {
-          _kirjat[idx] = kirja;
+          _books[idx] = book;
         }
       });
     }
   }
 
-  // Suodatus (lukutila + kokoelmat) ja lajittelu
-  List<IndexedBook> _haeSuodatetutJaLajitellutKirjat() {
-    List<IndexedBook> lista = List<IndexedBook>.from(_kirjat);
+  // Filtering (reading status + collections) and sorting
+  List<IndexedBook> _getFilteredAndSortedBooks() {
+    List<IndexedBook> list = List<IndexedBook>.from(_books);
 
     if (_selectedCollection != null) {
-      lista = lista.where((k) => k.collections.contains(_selectedCollection)).toList();
+      list = list.where((k) => k.collections.contains(_selectedCollection)).toList();
     } else {
       switch (_statusFilter) {
         case BookshelfStatusFilter.all:
           break;
         case BookshelfStatusFilter.inProgress:
-          lista = lista.where((k) => k.isInProgress).toList();
+          list = list.where((k) => k.isInProgress).toList();
           break;
         case BookshelfStatusFilter.favorites:
-          lista = lista.where((k) => k.isFavorite).toList();
+          list = list.where((k) => k.isFavorite).toList();
           break;
         case BookshelfStatusFilter.finished:
-          lista = lista.where((k) => k.isFinished).toList();
+          list = list.where((k) => k.isFinished).toList();
           break;
       }
     }
 
-    // Lajittelu kriteerin mukaan
-    lista.sort((a, b) {
+    // Sort by selected criteria
+    list.sort((a, b) {
       int cmp = 0;
       switch (_selectedSort) {
         case BookSortCriteria.lastRead:
@@ -1631,9 +1631,9 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           cmp = aAuth.compareTo(bAuth);
           break;
         case BookSortCriteria.importDate:
-          final aAika = a.fileAddedTimestamp > 0 ? a.fileAddedTimestamp : a.fileModifiedTimestamp;
-          final bAika = b.fileAddedTimestamp > 0 ? b.fileAddedTimestamp : b.fileModifiedTimestamp;
-          cmp = aAika.compareTo(bAika);
+          final aTime = a.fileAddedTimestamp > 0 ? a.fileAddedTimestamp : a.fileModifiedTimestamp;
+          final bTime = b.fileAddedTimestamp > 0 ? b.fileAddedTimestamp : b.fileModifiedTimestamp;
+          cmp = aTime.compareTo(bTime);
           break;
         case BookSortCriteria.publishDate:
           if (a.publishYear > 0 && b.publishYear > 0) {
@@ -1666,7 +1666,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           break;
       }
 
-      // Toissijainen lajittelu aina nimen mukaan
+      // Secondary sort is always by title
       if (cmp == 0) {
         cmp = a.title.toLowerCase().compareTo(b.title.toLowerCase());
       }
@@ -1674,10 +1674,10 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       return _sortAscending ? cmp : -cmp;
     });
 
-    return lista;
+    return list;
   }
 
-  String _haeSuuntaTeksti() {
+  String _getSortDirectionLabel() {
     switch (_selectedSort) {
       case BookSortCriteria.lastRead:
       case BookSortCriteria.importDate:
@@ -1692,27 +1692,27 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     }
   }
 
-  Widget _rakennaEdistymisBanneriKortti({
-    required Color taustaVari,
-    required Color reunaVari,
-    required IconData ikoni,
-    required Color ikoniVari,
-    required String otsikko,
-    required Color otsikkoVari,
-    required String alaotsikko,
-    required bool naytaPalkki,
-    required double? edistymisArvo,
-    required Color palkkiTaustaVari,
-    required Color palkkiVari,
-    Widget? oikeaToiminto,
+  Widget _buildProgressBannerCard({
+    required Color backgroundColor,
+    required Color borderColor,
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required Color titleColor,
+    required String subtitle,
+    required bool showProgressBar,
+    required double? progressValue,
+    required Color progressBackgroundColor,
+    required Color progressColor,
+    Widget? trailingAction,
   }) {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: taustaVari,
+        color: backgroundColor,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: reunaVari),
+        border: Border.all(color: borderColor),
         boxShadow: const [
           BoxShadow(color: Colors.black12, blurRadius: 4, offset: Offset(0, 2)),
         ],
@@ -1723,39 +1723,39 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         children: [
           Row(
             children: [
-              Icon(ikoni, size: 20, color: ikoniVari),
+              Icon(icon, size: 20, color: iconColor),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  otsikko,
+                  title,
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 12.5,
-                    color: otsikkoVari,
+                    color: titleColor,
                   ),
                 ),
               ),
-              ?oikeaToiminto,
+              ?trailingAction,
             ],
           ),
-          if (alaotsikko.isNotEmpty) ...[
+          if (subtitle.isNotEmpty) ...[
             const SizedBox(height: 2),
             Text(
-              alaotsikko,
+              subtitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11, color: Colors.grey[700], fontStyle: FontStyle.italic),
             ),
           ],
-          if (naytaPalkki) ...[
+          if (showProgressBar) ...[
             const SizedBox(height: 6),
             ClipRRect(
               borderRadius: BorderRadius.circular(4),
               child: LinearProgressIndicator(
-                value: edistymisArvo,
+                value: progressValue,
                 minHeight: 5,
-                backgroundColor: palkkiTaustaVari,
-                valueColor: AlwaysStoppedAnimation<Color>(palkkiVari),
+                backgroundColor: progressBackgroundColor,
+                valueColor: AlwaysStoppedAnimation<Color>(progressColor),
               ),
             ),
           ],
@@ -1770,42 +1770,42 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       builder: (context, progress, _) {
         if (progress != null) {
           final isRunning = progress.isRunning;
-          return _rakennaEdistymisBanneriKortti(
-            taustaVari: isRunning
+          return _buildProgressBannerCard(
+            backgroundColor: isRunning
                 ? Colors.blue.shade50
                 : (progress.importedCount > 0 ? Colors.green.shade50 : Colors.grey.shade100),
-            reunaVari: isRunning
+            borderColor: isRunning
                 ? Colors.blue.shade300
                 : (progress.importedCount > 0 ? Colors.green.shade300 : Colors.grey.shade300),
-            ikoni: isRunning
+            icon: isRunning
                 ? Icons.sync
                 : (progress.importedCount > 0 ? Icons.check_circle : Icons.info_outline),
-            ikoniVari: isRunning
+            iconColor: isRunning
                 ? Colors.blue.shade700
                 : (progress.importedCount > 0 ? Colors.green.shade700 : Colors.grey.shade700),
-            otsikko: progress.statusText,
-            otsikkoVari: isRunning
+            title: progress.statusText,
+            titleColor: isRunning
                 ? Colors.blue.shade900
                 : (progress.importedCount > 0 ? Colors.green.shade900 : Colors.grey.shade800),
-            alaotsikko: progress.currentItemName,
-            naytaPalkki: isRunning,
-            edistymisArvo: progress.total > 0 ? progress.progressRatio : null,
-            palkkiTaustaVari: Colors.blue.shade100,
-            palkkiVari: Colors.blue.shade600,
-            oikeaToiminto: isRunning
+            subtitle: progress.currentItemName,
+            showProgressBar: isRunning,
+            progressValue: progress.total > 0 ? progress.progressRatio : null,
+            progressBackgroundColor: Colors.blue.shade100,
+            progressColor: Colors.blue.shade600,
+            trailingAction: isRunning
                 ? TextButton(
                     style: TextButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       visualDensity: VisualDensity.compact,
                     ),
-                    onPressed: () => BookImportService.instance.peruuta(),
+                    onPressed: () => BookImportService.instance.cancel(),
                     child: const Text('Peruuta', style: TextStyle(color: Colors.red, fontSize: 12)),
                   )
                 : IconButton(
                     icon: const Icon(Icons.close, size: 18),
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
-                    onPressed: () => BookImportService.instance.nollaaTila(),
+                    onPressed: () => BookImportService.instance.resetState(),
                   ),
           );
         }
@@ -1815,19 +1815,19 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           return const SizedBox.shrink();
         }
 
-        return _rakennaEdistymisBanneriKortti(
-          taustaVari: Colors.amber.shade50,
-          reunaVari: Colors.amber.shade300,
-          ikoni: Icons.sync,
-          ikoniVari: Colors.orange.shade800,
-          otsikko: scan.statusText,
-          otsikkoVari: Colors.orange.shade900,
-          alaotsikko: scan.currentBookName,
-          naytaPalkki: true,
-          edistymisArvo: scan.total > 0 ? scan.progressRatio : null,
-          palkkiTaustaVari: Colors.amber.shade100,
-          palkkiVari: Colors.orange.shade700,
-          oikeaToiminto: scan.total > 0
+        return _buildProgressBannerCard(
+          backgroundColor: Colors.amber.shade50,
+          borderColor: Colors.amber.shade300,
+          icon: Icons.sync,
+          iconColor: Colors.orange.shade800,
+          title: scan.statusText,
+          titleColor: Colors.orange.shade900,
+          subtitle: scan.currentBookName,
+          showProgressBar: true,
+          progressValue: scan.total > 0 ? scan.progressRatio : null,
+          progressBackgroundColor: Colors.amber.shade100,
+          progressColor: Colors.orange.shade700,
+          trailingAction: scan.total > 0
               ? Text(
                   '${scan.progressPercent}%',
                   style: TextStyle(
@@ -1844,13 +1844,13 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) {
-    final suodatetutKirjat = _haeSuodatetutJaLajitellutKirjat();
+    final filteredBooks = _getFilteredAndSortedBooks();
 
-    final onkoOletusLajittelu = _selectedSort == BookSortCriteria.lastRead && !_sortAscending;
-    final viimeisin = (onkoOletusLajittelu && suodatetutKirjat.isNotEmpty && suodatetutKirjat.first.lastReadTimestamp > 0)
-        ? suodatetutKirjat.first
+    final isDefaultSort = _selectedSort == BookSortCriteria.lastRead && !_sortAscending;
+    final latestBook = (isDefaultSort && filteredBooks.isNotEmpty && filteredBooks.first.lastReadTimestamp > 0)
+        ? filteredBooks.first
         : null;
-    final muutKirjat = viimeisin != null ? suodatetutKirjat.skip(1).toList() : suodatetutKirjat;
+    final otherBooks = latestBook != null ? filteredBooks.skip(1).toList() : filteredBooks;
 
     return ValueListenableBuilder<String>(
       valueListenable: AppLocaleService.effectiveLangNotifier,
@@ -1858,7 +1858,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       appBar: AppBar(
         title: Text(AppLocaleService.t('bookshelfTitle', activeLang)),
         backgroundColor: Colors.blueAccent,
-        bottom: _skannaaTaustalla
+        bottom: _isScanningInBackground
             ? const PreferredSize(
                 preferredSize: Size.fromHeight(4),
                 child: LinearProgressIndicator(
@@ -1871,7 +1871,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           IconButton(
             icon: const Icon(Icons.search, color: Colors.black),
             tooltip: AppLocaleService.t('searchTooltip', activeLang),
-            onPressed: _avaaHakusivu,
+            onPressed: _openSearchPage,
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
               shape: const CircleBorder(),
@@ -1894,7 +1894,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
             IconButton(
               icon: const Icon(Icons.history, color: Colors.black),
               tooltip: AppLocaleService.t('skippedTooltip', activeLang),
-              onPressed: _naytaSkippedBooksSivu,
+              onPressed: _showSkippedBooksPage,
               style: IconButton.styleFrom(
                 backgroundColor: Colors.white10,
                 shape: const CircleBorder(),
@@ -1904,7 +1904,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           IconButton(
             icon: const Icon(Icons.add, color: Colors.black),
             tooltip: AppLocaleService.t('importTooltip', activeLang),
-            onPressed: _lisaaUusiaKirjoja,
+            onPressed: _showAddBooksSheet,
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
               shape: const CircleBorder(),
@@ -1914,7 +1914,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.black),
             tooltip: AppLocaleService.t('refreshTooltip', activeLang),
-            onPressed: () => _kaynnistaAutomaattinenLataus(),
+            onPressed: () => _startAutomaticLoad(),
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
               shape: const CircleBorder(),
@@ -1924,7 +1924,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           IconButton(
             icon: const Icon(Icons.help_outline, color: Colors.black),
             tooltip: AppLocaleService.t('helpTooltip', activeLang),
-            onPressed: _naytaKayttoohje,
+            onPressed: _showHelpDialog,
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
               shape: const CircleBorder(),
@@ -1934,7 +1934,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           IconButton(
             icon: const Icon(Icons.settings, color: Colors.black),
             tooltip: AppLocaleService.t('settingsTooltip', activeLang),
-            onPressed: _avaaAsetukset,
+            onPressed: _openSettings,
             style: IconButton.styleFrom(
               backgroundColor: Colors.white10,
               shape: const CircleBorder(),
@@ -1943,13 +1943,13 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           const SizedBox(width: 8),
         ],
       ),
-      body: _ladataanAluksi
+      body: _isInitialLoading
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
                 _buildImportProgressBanner(),
 
-                // Lukutila- ja kokoelmasuodattimet (Kaikki / Kesken / Suosikit / Luetut + Omat kokoelmat)
+                // Reading status and collection filters (All / In progress / Favorites / Finished + User collections)
                 Container(
                   color: Colors.blue.shade50.withValues(alpha: 0.65),
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1988,8 +1988,8 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                             ),
                           );
                         }),
-                        ..._haeKaikkiKokoelmat().map((kol) {
-                          final isSelected = _selectedCollection == kol;
+                        ..._getAllCollections().map((collection) {
+                          final isSelected = _selectedCollection == collection;
                           return Padding(
                             padding: const EdgeInsets.only(right: 6.0),
                             child: ChoiceChip(
@@ -2000,7 +2000,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                 color: isSelected ? Colors.white : Colors.teal.shade700,
                               ),
                               label: Text(
-                                kol,
+                                collection,
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
@@ -2011,7 +2011,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                               selectedColor: Colors.teal.shade700,
                               onSelected: (_) {
                                 setState(() {
-                                  _selectedCollection = isSelected ? null : kol;
+                                  _selectedCollection = isSelected ? null : collection;
                                   _statusFilter = BookshelfStatusFilter.all;
                                 });
                               },
@@ -2023,14 +2023,14 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                           avatar: Icon(Icons.create_new_folder_outlined, size: 15, color: Colors.blue.shade800),
                           label: const Text('+ Kokoelma', style: TextStyle(fontSize: 11.5)),
                           backgroundColor: Colors.white,
-                          onPressed: _luoUusiKokoelmaDialogi,
+                          onPressed: _showNewCollectionDialog,
                         ),
                       ],
                     ),
                   ),
                 ),
 
-                // Lajittelupalkki (Scrollattavat valintasirut ja suuntapainike)
+                // Sort bar (scrollable filter chips and direction button)
                 Container(
                   color: Colors.grey.shade100,
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -2038,7 +2038,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        // Suuntapainike (Nouseva / Laskeva)
+                        // Sort direction button (Ascending / Descending)
                         ActionChip(
                           avatar: Icon(
                             _sortAscending ? Icons.arrow_upward : Icons.arrow_downward,
@@ -2046,7 +2046,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                             color: Colors.blueAccent,
                           ),
                           label: Text(
-                            _haeSuuntaTeksti(),
+                            _getSortDirectionLabel(),
                             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           backgroundColor: Colors.white,
@@ -2057,7 +2057,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                           },
                         ),
                         const SizedBox(width: 8),
-                        // Lajittelukriteerit
+                        // Sort criteria
                         ...BookSortCriteria.values.map((criteria) {
                           final isSelected = _selectedSort == criteria;
                           return Padding(
@@ -2082,7 +2082,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                       case BookSortCriteria.lastRead:
                                       case BookSortCriteria.importDate:
                                       case BookSortCriteria.publishDate:
-                                        _sortAscending = false; // Uusin ensin
+                                        _sortAscending = false; // Newest first
                                         break;
                                     }
                                   });
@@ -2096,9 +2096,9 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                   ),
                 ),
 
-                // Kirjalistaus
+                // Book listing
                 Expanded(
-                  child: suodatetutKirjat.isEmpty
+                  child: filteredBooks.isEmpty
                       ? const Center(
                           child: Text(
                             'Hakemisto on tyhjä.',
@@ -2107,7 +2107,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                         )
                       : CustomScrollView(
                           slivers: [
-                            if (viimeisin != null)
+                            if (latestBook != null)
                               SliverToBoxAdapter(
                                 child: Padding(
                                   padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
@@ -2129,7 +2129,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                         constraints: const BoxConstraints(maxWidth: 600),
                                         child: SizedBox(
                                           height: 116,
-                                          child: _buildBookCard(viimeisin, isHighlight: true),
+                                          child: _buildBookCard(latestBook, isHighlight: true),
                                         ),
                                       ),
                                       const SizedBox(height: 8),
@@ -2149,10 +2149,10 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                 ),
                                 delegate: SliverChildBuilderDelegate(
                                   (context, index) {
-                                    final kirja = muutKirjat[index];
-                                    return _buildBookCard(kirja);
+                                    final book = otherBooks[index];
+                                    return _buildBookCard(book);
                                   },
-                                  childCount: muutKirjat.length,
+                                  childCount: otherBooks.length,
                                 ),
                               ),
                             ),
@@ -2165,29 +2165,29 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     );
   }
 
-  Widget _rakennaOletusKansiKuvake(IndexedBook kirja) {
+  Widget _buildDefaultCoverIcon(IndexedBook book) {
     return Container(
       decoration: BoxDecoration(
         color: Colors.grey[200],
         borderRadius: BorderRadius.circular(4),
       ),
       child: Icon(
-        kirja.isPdf ? Icons.picture_as_pdf : Icons.book,
+        book.isPdf ? Icons.picture_as_pdf : Icons.book,
         size: 26,
-        color: kirja.isPdf ? Colors.redAccent : Colors.teal,
+        color: book.isPdf ? Colors.redAccent : Colors.teal,
       ),
     );
   }
 
-  Widget _buildBookCard(IndexedBook kirja, {bool isHighlight = false}) {
-    final int tuontiAika = kirja.fileAddedTimestamp > 0 ? kirja.fileAddedTimestamp : kirja.fileModifiedTimestamp;
-    String tuontiPvmStr = '';
-    if (tuontiAika > 0) {
-      final dt = DateTime.fromMillisecondsSinceEpoch(tuontiAika);
-      tuontiPvmStr = '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year}';
+  Widget _buildBookCard(IndexedBook book, {bool isHighlight = false}) {
+    final int importTime = book.fileAddedTimestamp > 0 ? book.fileAddedTimestamp : book.fileModifiedTimestamp;
+    String importDateStr = '';
+    if (importTime > 0) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(importTime);
+      importDateStr = '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year}';
     }
 
-    final String? thumbPolku = kirja.getCachedThumbnailPath();
+    final String? thumbPath = book.getCachedThumbnailPath();
 
     return Card(
       elevation: isHighlight ? 2.5 : 1.0,
@@ -2204,40 +2204,40 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1. Vasen 85%: lukemisen avaaminen ja pitkä painallus muokkaukseen
+          // 1. Left 85%: open reader on tap and edit metadata on long press
           Expanded(
             flex: 85,
             child: InkWell(
               borderRadius: const BorderRadius.horizontal(left: Radius.circular(8)),
-              onTap: () => _avaaKirja(kirja),
-              onLongPress: () => _naytaMuokkausDialogi(kirja),
+              onTap: () => _openBook(book),
+              onLongPress: () => _showEditDialog(book),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // Kannen esikatselu (kevyt cacheWidth-dekoodaus ilman FutureBuilder- tai levykutsuja)
+                  // Cover preview (lightweight cacheWidth decoding without FutureBuilder or disk calls)
                   Padding(
                     padding: const EdgeInsets.all(8.0),
                     child: SizedBox(
                       width: 66,
                       height: 94,
-                      child: (thumbPolku != null && thumbPolku.isNotEmpty)
+                      child: (thumbPath != null && thumbPath.isNotEmpty)
                           ? ClipRRect(
                               borderRadius: BorderRadius.circular(4),
                               child: Image.file(
-                                File(thumbPolku),
+                                File(thumbPath),
                                 fit: BoxFit.cover,
                                 cacheWidth: 180,
                                 filterQuality: FilterQuality.medium,
-                                key: ValueKey('${thumbPolku}_${kirja.fileModifiedTimestamp}'),
+                                key: ValueKey('${thumbPath}_${book.fileModifiedTimestamp}'),
                                 errorBuilder: (context, error, stackTrace) =>
-                                    _rakennaOletusKansiKuvake(kirja),
+                                    _buildDefaultCoverIcon(book),
                               ),
                             )
-                          : _rakennaOletusKansiKuvake(kirja),
+                          : _buildDefaultCoverIcon(book),
                     ),
                   ),
 
-                  // Kirjan metatiedot
+                  // Book metadata
                   Expanded(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(4, 6, 6, 6),
@@ -2245,67 +2245,67 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          // Nimi (täysi leveys tekstialueella, ilman oikean laidan ikonien ahdistamista)
+                          // Title (full width of the text area, unobstructed by icons on the right)
                           Text(
-                            kirja.title,
+                            book.title,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, height: 1.2),
                           ),
                           const SizedBox(height: 1),
 
-                          // Kirjailija
-                          if (kirja.author != 'Tuntematon' && kirja.author.isNotEmpty)
+                          // Author
+                          if (book.author != 'Tuntematon' && book.author.isNotEmpty)
                             Text(
-                              kirja.author,
+                              book.author,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 11, color: Colors.blueGrey[800], fontWeight: FontWeight.w500),
                             ),
 
-                          // Kustantaja / Vuosi
-                          if (kirja.publisher != 'Tuntematon' || kirja.publishYear > 0)
+                          // Publisher / Year
+                          if (book.publisher != 'Tuntematon' || book.publishYear > 0)
                             Text(
                               [
-                                if (kirja.publisher != 'Tuntematon') kirja.publisher,
-                                if (kirja.publishYear > 0) '${kirja.publishYear}'
-                                else if (kirja.publishDateText != 'Tuntematon' && kirja.publishDateText.isNotEmpty) kirja.publishDateText,
+                                if (book.publisher != 'Tuntematon') book.publisher,
+                                if (book.publishYear > 0) '${book.publishYear}'
+                                else if (book.publishDateText != 'Tuntematon' && book.publishDateText.isNotEmpty) book.publishDateText,
                               ].join(' • '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 9, color: Colors.grey[600]),
                             ),
 
-                          // Sarja
-                          if (kirja.series.isNotEmpty)
+                          // Series
+                          if (book.series.isNotEmpty)
                             Text(
-                              'Sarja: ${kirja.series}${kirja.seriesNumber.isNotEmpty ? ' #${kirja.seriesNumber}' : ''}',
+                              'Sarja: ${book.series}${book.seriesNumber.isNotEmpty ? ' #${book.seriesNumber}' : ''}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 9, color: Colors.indigo, fontWeight: FontWeight.w600),
                             ),
 
-                          // Tagit
-                          if (kirja.tags.isNotEmpty)
+                          // Tags
+                          if (book.tags.isNotEmpty)
                             Text(
-                              kirja.tags.take(3).join(', '),
+                              book.tags.take(3).join(', '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 8.5, color: Colors.teal.shade800, fontStyle: FontStyle.italic),
                             ),
 
-                          // Alarivi: Lukukohta + edistymispalkki + suosikki/luettu-merkki
+                          // Bottom row: reading position + progress bar + favorite/finished badge
                           Builder(builder: (context) {
-                            final double? ratio = kirja.progressRatio;
+                            final double? ratio = book.progressRatio;
                             final int? pct = ratio != null ? (ratio * 100).round() : null;
-                            final String sivuTeksti = kirja.isFinished
+                            final String pageText = book.isFinished
                                 ? 'Luettu (100%)'
-                                : (kirja.lastReadTimestamp > 0
-                                    ? (kirja.totalPages > 0
-                                        ? '${kirja.isPdf ? "S." : "Luku"} ${kirja.lastReadPage}/${kirja.totalPages} ($pct%)'
-                                        : '${kirja.isPdf ? "Kohta: sivu" : "Kohta: luku"} ${kirja.lastReadPage}')
-                                    : (kirja.totalPages > 0
-                                        ? '${kirja.totalPages} ${kirja.isPdf ? "sivua" : "lukua"}'
+                                : (book.lastReadTimestamp > 0
+                                    ? (book.totalPages > 0
+                                        ? '${book.isPdf ? "S." : "Luku"} ${book.lastReadPage}/${book.totalPages} ($pct%)'
+                                        : '${book.isPdf ? "Kohta: sivu" : "Kohta: luku"} ${book.lastReadPage}')
+                                    : (book.totalPages > 0
+                                        ? '${book.totalPages} ${book.isPdf ? "sivua" : "lukua"}'
                                         : ''));
 
                             return Column(
@@ -2314,25 +2314,25 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                               children: [
                                 Row(
                                   children: [
-                                    if (kirja.isFavorite)
+                                    if (book.isFavorite)
                                       Padding(
                                         padding: const EdgeInsets.only(right: 3),
                                         child: Icon(Icons.star, size: 12, color: Colors.amber.shade700),
                                       ),
-                                    if (kirja.isFinished)
+                                    if (book.isFinished)
                                       Padding(
                                         padding: const EdgeInsets.only(right: 3),
                                         child: Icon(Icons.check_circle, size: 12, color: Colors.green.shade700),
                                       ),
-                                    if (sivuTeksti.isNotEmpty)
+                                    if (pageText.isNotEmpty)
                                       Expanded(
                                         child: Text(
-                                          sivuTeksti,
+                                          pageText,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontSize: 9.0,
-                                            color: kirja.isFinished
+                                            color: book.isFinished
                                                 ? Colors.green.shade800
                                                 : Colors.teal.shade700,
                                             fontWeight: FontWeight.bold,
@@ -2341,7 +2341,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                       ),
                                   ],
                                 ),
-                                if (ratio != null && (kirja.lastReadTimestamp > 0 || kirja.isFinished)) ...[
+                                if (ratio != null && (book.lastReadTimestamp > 0 || book.isFinished)) ...[
                                   const SizedBox(height: 2),
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(2),
@@ -2350,7 +2350,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                                       minHeight: 3,
                                       backgroundColor: Colors.grey.shade200,
                                       valueColor: AlwaysStoppedAnimation<Color>(
-                                        kirja.isFinished ? Colors.green : Colors.blueAccent,
+                                        book.isFinished ? Colors.green : Colors.blueAccent,
                                       ),
                                     ),
                                   ),
@@ -2367,7 +2367,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
             ),
           ),
 
-          // 2. Oikea 15%: ikonit ja niiden painallukset (ei avaa kirjaa)
+          // 2. Right 15%: action icons (tapping them does not open the book)
           Expanded(
             flex: 15,
             child: Container(
@@ -2384,7 +2384,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // Ylhäällä: Muokkausikoni
+                  // Top: edit icon
                   IconButton(
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
@@ -2393,10 +2393,10 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                     ),
                     icon: Icon(Icons.edit_outlined, size: 18, color: Colors.blue.shade700),
                     tooltip: 'Muokkaa kirjan metatietoja',
-                    onPressed: () => _naytaMuokkausDialogi(kirja),
+                    onPressed: () => _showEditDialog(book),
                   ),
 
-                  // Alhaalla: Poistoikoni aivan lähellä alapuolen PDF/EPUB-tekstejä
+                  // Bottom: delete icon close to the PDF/EPUB badge below
                   Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.center,
@@ -2409,26 +2409,26 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                         ),
                         icon: Icon(Icons.delete_outline, size: 18, color: Colors.red.shade400),
                         tooltip: 'Poista kirja laitteelta',
-                        onPressed: () => _vahvistaJaPoistaKirja(kirja),
+                        onPressed: () => _confirmAndDeleteBook(book),
                       ),
                       const SizedBox(height: 2),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
                         decoration: BoxDecoration(
-                          color: kirja.isPdf ? Colors.red.shade700 : Colors.teal.shade700,
+                          color: book.isPdf ? Colors.red.shade700 : Colors.teal.shade700,
                           borderRadius: BorderRadius.circular(3),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              kirja.isPdf ? Icons.picture_as_pdf : Icons.menu_book,
+                              book.isPdf ? Icons.picture_as_pdf : Icons.menu_book,
                               size: 9,
                               color: Colors.white,
                             ),
                             const SizedBox(width: 2),
                             Text(
-                              kirja.isPdf ? 'PDF' : 'EPUB',
+                              book.isPdf ? 'PDF' : 'EPUB',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 8.0,
@@ -2439,10 +2439,10 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                           ],
                         ),
                       ),
-                      if (tuontiPvmStr.isNotEmpty) ...[
+                      if (importDateStr.isNotEmpty) ...[
                         const SizedBox(height: 1),
                         Text(
-                          tuontiPvmStr,
+                          importDateStr,
                           style: TextStyle(fontSize: 7.5, color: Colors.blueGrey.shade400),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

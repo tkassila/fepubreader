@@ -18,7 +18,7 @@ import '../util/reading_position_service.dart';
 import '../util/screen_wake_helper.dart';
 import '../util/text_encoding_helper.dart';
 
-/// Reaaliaikainen tapahtuma kirjahyllyn taustaskannauksesta.
+/// Real-time event from background bookshelf scanning.
 class BookScanEvent {
   final List<IndexedBook> books;
   final IndexedBook? latestScannedBook;
@@ -44,35 +44,35 @@ class BookScanEvent {
 
 class _EpubScanRequest {
   final String filePath;
-  final String kuvaPolku;
-  final bool pitaaPaivittaaKuva;
-  final bool pitaaLukeaMetatiedot;
-  final String tiedostoNimi;
-  final String nykyinenNimi;
-  final String nykyinenKirjailija;
-  final String nykyinenKustantaja;
-  final String nykyinenJulkaisuaika;
-  final int nykyinenJulkaisuvuosi;
-  final List<String> nykyisetTagit;
-  final String nykyinenSarja;
-  final String nykyinenSarjanumero;
-  final bool pakotaUudelleenSkannaus;
+  final String coverPath;
+  final bool shouldUpdateCover;
+  final bool shouldReadMetadata;
+  final String fileName;
+  final String currentTitle;
+  final String currentAuthor;
+  final String currentPublisher;
+  final String currentPublishDateText;
+  final int currentPublishYear;
+  final List<String> currentTags;
+  final String currentSeries;
+  final String currentSeriesNumber;
+  final bool forceRescan;
 
   const _EpubScanRequest({
     required this.filePath,
-    required this.kuvaPolku,
-    required this.pitaaPaivittaaKuva,
-    required this.pitaaLukeaMetatiedot,
-    required this.tiedostoNimi,
-    required this.nykyinenNimi,
-    required this.nykyinenKirjailija,
-    required this.nykyinenKustantaja,
-    required this.nykyinenJulkaisuaika,
-    required this.nykyinenJulkaisuvuosi,
-    required this.nykyisetTagit,
-    required this.nykyinenSarja,
-    required this.nykyinenSarjanumero,
-    required this.pakotaUudelleenSkannaus,
+    required this.coverPath,
+    required this.shouldUpdateCover,
+    required this.shouldReadMetadata,
+    required this.fileName,
+    required this.currentTitle,
+    required this.currentAuthor,
+    required this.currentPublisher,
+    required this.currentPublishDateText,
+    required this.currentPublishYear,
+    required this.currentTags,
+    required this.currentSeries,
+    required this.currentSeriesNumber,
+    required this.forceRescan,
   });
 }
 
@@ -100,63 +100,63 @@ class _ScannedBookMeta {
   });
 }
 
-/// Purkaa EPUB-metatiedot ja kansikuvan taustasäikeessä (Isolate) pääsäiettä lukitsematta.
-Future<_ScannedBookMeta> _skannaaEpubIsolatessa(_EpubScanRequest req) async {
-  String kirjanNimi = req.nykyinenNimi;
-  String kirjailija = req.nykyinenKirjailija;
-  String kustantaja = req.nykyinenKustantaja;
-  String julkaisuaikaTeksti = req.nykyinenJulkaisuaika;
-  int julkaisuvuosi = req.nykyinenJulkaisuvuosi;
-  List<String> tagit = List<String>.from(req.nykyisetTagit);
-  String sarja = req.nykyinenSarja;
-  String sarjanumero = req.nykyinenSarjanumero;
-  bool coverSaved = File(req.kuvaPolku).existsSync();
+/// Extracts EPUB metadata and cover image in a background isolate without blocking the main thread.
+Future<_ScannedBookMeta> _scanEpubInIsolate(_EpubScanRequest req) async {
+  String bookTitle = req.currentTitle;
+  String author = req.currentAuthor;
+  String publisher = req.currentPublisher;
+  String publishDateText = req.currentPublishDateText;
+  int publishYear = req.currentPublishYear;
+  List<String> tags = List<String>.from(req.currentTags);
+  String series = req.currentSeries;
+  String seriesNumber = req.currentSeriesNumber;
+  bool coverSaved = File(req.coverPath).existsSync();
 
-  final List<int> epubTavut = await File(req.filePath).readAsBytes();
-  final EpubBook epub = await EpubReader.readBook(epubTavut);
+  final List<int> epubBytes = await File(req.filePath).readAsBytes();
+  final EpubBook epub = await EpubReader.readBook(epubBytes);
 
-  if (req.pitaaPaivittaaKuva && epub.coverImage != null) {
+  if (req.shouldUpdateCover && epub.coverImage != null) {
     img.Image cover = epub.coverImage!;
     if (cover.width > 320) {
       cover = img.copyResize(cover, width: 320);
     }
-    final Uint8List pngTavut = Uint8List.fromList(img.encodePng(cover));
-    File(req.kuvaPolku).writeAsBytesSync(pngTavut);
+    final Uint8List pngBytes = Uint8List.fromList(img.encodePng(cover));
+    File(req.coverPath).writeAsBytesSync(pngBytes);
     coverSaved = true;
   }
 
-  if (req.pitaaLukeaMetatiedot) {
+  if (req.shouldReadMetadata) {
     if (epub.title != null &&
         epub.title!.trim().isNotEmpty &&
-        (kirjanNimi == req.tiedostoNimi || kirjanNimi.isEmpty || req.pakotaUudelleenSkannaus)) {
-      kirjanNimi = epub.title!.trim();
+        (bookTitle == req.fileName || bookTitle.isEmpty || req.forceRescan)) {
+      bookTitle = epub.title!.trim();
     }
     if (epub.author != null &&
         epub.author!.trim().isNotEmpty &&
-        (kirjailija == 'Tuntematon' || req.pakotaUudelleenSkannaus)) {
-      kirjailija = epub.author!.trim();
+        (author == 'Tuntematon' || req.forceRescan)) {
+      author = epub.author!.trim();
     } else if (epub.authors.isNotEmpty &&
         epub.authors.first != null &&
-        (kirjailija == 'Tuntematon' || req.pakotaUudelleenSkannaus)) {
-      kirjailija = epub.authors.whereType<String>().join(', ').trim();
+        (author == 'Tuntematon' || req.forceRescan)) {
+      author = epub.authors.whereType<String>().join(', ').trim();
     }
     if (epub.schema?.package?.metadata?.publishers.isNotEmpty ?? false) {
-      if (kustantaja == 'Tuntematon' || req.pakotaUudelleenSkannaus) {
-        kustantaja = epub.schema!.package!.metadata!.publishers.join(', ').trim();
+      if (publisher == 'Tuntematon' || req.forceRescan) {
+        publisher = epub.schema!.package!.metadata!.publishers.join(', ').trim();
       }
     }
     if (epub.schema?.package?.metadata?.dates.isNotEmpty ?? false) {
-      if (julkaisuaikaTeksti == 'Tuntematon' || req.pakotaUudelleenSkannaus) {
-        julkaisuaikaTeksti = epub.schema!.package!.metadata!.dates.first.date ?? 'Tuntematon';
+      if (publishDateText == 'Tuntematon' || req.forceRescan) {
+        publishDateText = epub.schema!.package!.metadata!.dates.first.date ?? 'Tuntematon';
       }
     }
-    final yearMatch = RegExp(r'\b(18|19|20)\d{2}\b').firstMatch(julkaisuaikaTeksti);
-    if (yearMatch != null && (julkaisuvuosi == 0 || req.pakotaUudelleenSkannaus)) {
-      julkaisuvuosi = int.tryParse(yearMatch.group(0)!) ?? 0;
+    final yearMatch = RegExp(r'\b(18|19|20)\d{2}\b').firstMatch(publishDateText);
+    if (yearMatch != null && (publishYear == 0 || req.forceRescan)) {
+      publishYear = int.tryParse(yearMatch.group(0)!) ?? 0;
     }
     if ((epub.schema?.package?.metadata?.subjects.isNotEmpty ?? false) &&
-        (tagit.isEmpty || req.pakotaUudelleenSkannaus)) {
-      tagit = epub.schema!.package!.metadata!.subjects
+        (tags.isEmpty || req.forceRescan)) {
+      tags = epub.schema!.package!.metadata!.subjects
           .map((s) => s.trim())
           .where((s) => s.isNotEmpty)
           .toList();
@@ -165,27 +165,27 @@ Future<_ScannedBookMeta> _skannaaEpubIsolatessa(_EpubScanRequest req) async {
       for (final meta in epub.schema!.package!.metadata!.metaItems) {
         final mName = meta.name?.toLowerCase() ?? '';
         final mProp = meta.property?.toLowerCase() ?? '';
-        if ((sarja.isEmpty || req.pakotaUudelleenSkannaus) &&
+        if ((series.isEmpty || req.forceRescan) &&
             (mName == 'calibre:series' || mProp == 'belongs-to-collection')) {
-          sarja = meta.content ?? '';
+          series = meta.content ?? '';
         }
-        if ((sarjanumero.isEmpty || req.pakotaUudelleenSkannaus) &&
+        if ((seriesNumber.isEmpty || req.forceRescan) &&
             (mName == 'calibre:series_index' || mProp == 'group-position')) {
-          sarjanumero = meta.content ?? '';
+          seriesNumber = meta.content ?? '';
         }
       }
     }
   }
 
   return _ScannedBookMeta(
-    title: TextEncodingHelper.korjaaMerkistovirheet(kirjanNimi),
-    author: TextEncodingHelper.korjaaMerkistovirheet(kirjailija),
-    publisher: TextEncodingHelper.korjaaMerkistovirheet(kustantaja),
-    publishDateText: julkaisuaikaTeksti,
-    publishYear: julkaisuvuosi,
-    tags: tagit.map(TextEncodingHelper.korjaaMerkistovirheet).where((s) => s.isNotEmpty).toList(),
-    series: TextEncodingHelper.korjaaMerkistovirheet(sarja),
-    seriesNumber: sarjanumero,
+    title: TextEncodingHelper.fixEncodingErrors(bookTitle),
+    author: TextEncodingHelper.fixEncodingErrors(author),
+    publisher: TextEncodingHelper.fixEncodingErrors(publisher),
+    publishDateText: publishDateText,
+    publishYear: publishYear,
+    tags: tags.map(TextEncodingHelper.fixEncodingErrors).where((s) => s.isNotEmpty).toList(),
+    series: TextEncodingHelper.fixEncodingErrors(series),
+    seriesNumber: seriesNumber,
     coverSaved: coverSaved,
   );
 }
@@ -194,35 +194,35 @@ class _DiscoveredBookFile {
   final String path;
   final String displayName;
   final String ext;
-  final int muokkausaika;
-  final String kuvaNimi;
-  final String kuvaPolku;
-  final bool kuvaOlemassa;
+  final int modifiedTime;
+  final String coverFileName;
+  final String coverPath;
+  final bool coverExists;
 
   const _DiscoveredBookFile({
     required this.path,
     required this.displayName,
     required this.ext,
-    required this.muokkausaika,
-    required this.kuvaNimi,
-    required this.kuvaPolku,
-    required this.kuvaOlemassa,
+    required this.modifiedTime,
+    required this.coverFileName,
+    required this.coverPath,
+    required this.coverExists,
   });
 }
 
-/// Listaa hakemiston .pdf- ja .epub-tiedostot sekä lukee niiden muokkausajat
-/// taustasäikeessä (Isolate), jotta Androidin FUSE-tiedostojärjestelmä ei tuki pääsäiettä.
-List<_DiscoveredBookFile> _listaaKirjaTiedostotIsolatessa(
-  String dirPolku,
-  String thumbnailsDirPolku,
+/// Lists .pdf and .epub files in a directory and reads their modification times
+/// in a background isolate so Android's FUSE filesystem does not block the main thread.
+List<_DiscoveredBookFile> _listBookFilesInIsolate(
+  String dirPath,
+  String thumbnailsDirPath,
 ) {
-  final dir = Directory(dirPolku);
-  final List<_DiscoveredBookFile> tulokset = [];
+  final dir = Directory(dirPath);
+  final List<_DiscoveredBookFile> results = [];
   List<FileSystemEntity> entities = [];
   try {
     entities = dir.listSync(recursive: true);
   } catch (_) {
-    return tulokset;
+    return results;
   }
 
   for (final entity in entities) {
@@ -230,73 +230,73 @@ List<_DiscoveredBookFile> _listaaKirjaTiedostotIsolatessa(
     final String ext = p.extension(entity.path).toLowerCase();
     if (ext != '.pdf' && ext != '.epub') continue;
     try {
-      final int muokkausaika = entity.statSync().modified.millisecondsSinceEpoch;
+      final int modifiedTime = entity.statSync().modified.millisecondsSinceEpoch;
       final String cacheKey = md5.convert(utf8.encode(entity.path)).toString();
-      final String kuvaNimi = '$cacheKey.png';
-      final String kuvaPolku =
-          thumbnailsDirPolku.isNotEmpty ? p.join(thumbnailsDirPolku, kuvaNimi) : '';
-      final bool kuvaOlemassa =
-          kuvaPolku.isNotEmpty && File(kuvaPolku).existsSync();
-      tulokset.add(_DiscoveredBookFile(
+      final String coverFileName = '$cacheKey.png';
+      final String coverPath =
+          thumbnailsDirPath.isNotEmpty ? p.join(thumbnailsDirPath, coverFileName) : '';
+      final bool coverExists =
+          coverPath.isNotEmpty && File(coverPath).existsSync();
+      results.add(_DiscoveredBookFile(
         path: entity.path,
         displayName: p.basename(entity.path),
         ext: ext,
-        muokkausaika: muokkausaika,
-        kuvaNimi: kuvaNimi,
-        kuvaPolku: kuvaPolku,
-        kuvaOlemassa: kuvaOlemassa,
+        modifiedTime: modifiedTime,
+        coverFileName: coverFileName,
+        coverPath: coverPath,
+        coverExists: coverExists,
       ));
     } catch (_) {}
   }
 
-  return tulokset;
+  return results;
 }
 
-/// Listaa hakemiston .mobi/.prc-tiedostopolut taustasäikeessä (Isolate).
-List<String> _listaaMobiPolutIsolatessa(String dirPolku) {
-  final dir = Directory(dirPolku);
-  final List<String> tulokset = [];
+/// Lists .mobi/.prc file paths in a directory in a background isolate.
+List<String> _listMobiPathsInIsolate(String dirPath) {
+  final dir = Directory(dirPath);
+  final List<String> results = [];
   try {
     final entities = dir.listSync(recursive: true);
     for (final entity in entities) {
-      if (entity is File && MobiToEpubConverter.onkoMobiTiedosto(entity.path)) {
-        tulokset.add(entity.path);
+      if (entity is File && MobiToEpubConverter.isMobiFile(entity.path)) {
+        results.add(entity.path);
       }
     }
   } catch (_) {}
-  return tulokset;
+  return results;
 }
 
 class IndexedBook {
   String title;
   final String path;
   final bool isPdf;
-  String thumbnailPath; // Tallennettu polku tai nimi
+  String thumbnailPath; // Stored path or file name
   int lastReadPage;
   double lastReadScrollRatio;
   int lastReadTimestamp;
   int fileModifiedTimestamp;
-  int fileAddedTimestamp; // Import- / lisäysajankohta
-  String author;          // Kirjailija
-  String publisher;       // Kustantaja
-  String publishDateText; // Julkaisuaika tekstinä
-  int publishYear;        // Julkaisuvuosi lajittelua varten
-  List<String> tags;      // Tagit / aihealueet
-  String series;          // Kirjan sarja
-  String seriesNumber;    // Sarjan osanumero
-  bool hasCustomMetadata; // Onko käyttäjä muokannut/tallentanut metatiedot
-  int totalPages;         // Kokonaissivumäärä tai EPUB-lukujen määrä
-  double readProgressRatio; // Kumulatiivinen lukuedistyminen alusta lukukohtaan (0.0..1.0, -1 = ei laskettu)
-  bool isFavorite;        // Suosikki
-  bool isFinished;        // Luettu loppuun
-  List<String> collections; // Käyttäjän omat kokoelmat / hyllyt
-  String description;     // Kirjan kuvaus (esim. Calibre description)
-  List<String> languages; // Kirjan kielet (esim. ["fin"], ["eng"])
-  String isbn;            // ISBN-tunniste (esim. Calibre identifiers.isbn)
-  double? rating;         // Arvosana (esim. 4.5 / 5.0)
+  int fileAddedTimestamp; // Import / added timestamp
+  String author;          // Author
+  String publisher;       // Publisher
+  String publishDateText; // Publish date as text
+  int publishYear;        // Publish year for sorting
+  List<String> tags;      // Tags / subjects
+  String series;          // Book series
+  String seriesNumber;    // Series index number
+  bool hasCustomMetadata; // Whether the user has edited/saved metadata
+  int totalPages;         // Total page count or EPUB chapter count
+  double readProgressRatio; // Cumulative reading progress from start to current position (0.0..1.0, -1 = not calculated)
+  bool isFavorite;        // Favorite
+  bool isFinished;        // Finished reading
+  List<String> collections; // User's custom collections / shelves
+  String description;     // Book description (e.g. Calibre description)
+  List<String> languages; // Book languages (e.g. ["fin"], ["eng"])
+  String isbn;            // ISBN identifier (e.g. Calibre identifiers.isbn)
+  double? rating;         // Rating (e.g. 4.5 / 5.0)
   String metadataSource;  // 'calibre' | 'embedded' | 'custom'
-  String calibreMetadataSha256; // Calibre-tietueen hajautus nopeaa muutostarkistusta varten
-  String bookUid;         // Calibren / synkronoinnin bookUid-tunniste
+  String calibreMetadataSha256; // Hash of Calibre record for fast change detection
+  String bookUid;         // Calibre / sync bookUid identifier
 
   IndexedBook({
     required this.title,
@@ -330,8 +330,8 @@ class IndexedBook {
     this.bookUid = '',
   });
 
-  /// Kumulatiivinen lukuedistyminen kirjan alusta lukukohtaan (0.0 .. 1.0).
-  /// Käyttää ensisijaisesti kappale kerrallaan laskettua [readProgressRatio]-arvoa.
+  /// Cumulative reading progress from the start of the book to the current position (0.0 .. 1.0).
+  /// Primarily uses [readProgressRatio] calculated chapter by chapter.
   double? get progressRatio {
     if (isFinished) return 1.0;
     if (readProgressRatio >= 0.0) {
@@ -341,10 +341,10 @@ class IndexedBook {
     if (lastReadTimestamp <= 0 && lastReadPage <= 1 && lastReadScrollRatio <= 0.0) {
       return 0.0;
     }
-    final double kumulatiivinen =
+    final double cumulative =
         ((lastReadPage - 1).clamp(0, totalPages) + lastReadScrollRatio.clamp(0.0, 1.0)) /
             totalPages;
-    return kumulatiivinen.clamp(0.0, 1.0);
+    return cumulative.clamp(0.0, 1.0);
   }
 
   bool get isInProgress {
@@ -385,7 +385,7 @@ class IndexedBook {
   };
 
   factory IndexedBook.fromJson(Map<String, dynamic> json) => IndexedBook(
-    title: TextEncodingHelper.korjaaMerkistovirheet(json['title'] ?? ''),
+    title: TextEncodingHelper.fixEncodingErrors(json['title'] ?? ''),
     path: json['path'] ?? '',
     isPdf: json['isPdf'] ?? false,
     thumbnailPath: json['thumbnailPath'] ?? '',
@@ -394,16 +394,16 @@ class IndexedBook {
     lastReadTimestamp: json['lastReadTimestamp'] ?? 0,
     fileModifiedTimestamp: json['fileModifiedTimestamp'] ?? 0,
     fileAddedTimestamp: json['fileAddedTimestamp'] ?? json['fileModifiedTimestamp'] ?? 0,
-    author: TextEncodingHelper.korjaaMerkistovirheet(json['author'] ?? 'Tuntematon'),
-    publisher: TextEncodingHelper.korjaaMerkistovirheet(json['publisher'] ?? 'Tuntematon'),
-    publishDateText: TextEncodingHelper.korjaaMerkistovirheet(json['publishDateText'] ?? 'Tuntematon'),
+    author: TextEncodingHelper.fixEncodingErrors(json['author'] ?? 'Tuntematon'),
+    publisher: TextEncodingHelper.fixEncodingErrors(json['publisher'] ?? 'Tuntematon'),
+    publishDateText: TextEncodingHelper.fixEncodingErrors(json['publishDateText'] ?? 'Tuntematon'),
     publishYear: json['publishYear'] ?? 0,
     tags: (json['tags'] as List<dynamic>?)
-            ?.map((e) => TextEncodingHelper.korjaaMerkistovirheet(e.toString()))
+            ?.map((e) => TextEncodingHelper.fixEncodingErrors(e.toString()))
             .where((e) => e.isNotEmpty)
             .toList() ??
         const [],
-    series: TextEncodingHelper.korjaaMerkistovirheet(json['series'] ?? ''),
+    series: TextEncodingHelper.fixEncodingErrors(json['series'] ?? ''),
     seriesNumber: json['seriesNumber']?.toString() ?? '',
     hasCustomMetadata: json['hasCustomMetadata'] == true,
     totalPages: (json['totalPages'] as num?)?.toInt() ?? 0,
@@ -415,7 +415,7 @@ class IndexedBook {
             .where((e) => e.isNotEmpty)
             .toList() ??
         const [],
-    description: TextEncodingHelper.korjaaMerkistovirheet(json['description']?.toString() ?? ''),
+    description: TextEncodingHelper.fixEncodingErrors(json['description']?.toString() ?? ''),
     languages: (json['languages'] as List<dynamic>?)
             ?.map((e) => e.toString().trim())
             .where((e) => e.isNotEmpty)
@@ -430,8 +430,8 @@ class IndexedBook {
     bookUid: json['bookUid']?.toString().trim() ?? '',
   );
 
-  /// Palauttaa kansikuvan polun synkronisesti välimuistista ilman levy- tai
-  /// MethodChannel-kutsuja, jotta kirjahyllyn rakennus pysyy sulavana.
+  /// Returns the cover image path synchronously from cache without disk or
+  /// MethodChannel calls, keeping bookshelf rendering smooth.
   String? getCachedThumbnailPath() {
     if (thumbnailPath.isEmpty) return null;
     final String? thumbsDir = IndexedBookScanner._cachedThumbnailsDirPath;
@@ -447,19 +447,19 @@ class IndexedBook {
     return p.join(thumbsDir, baseName);
   }
 
-  // Palauttaa absoluuttisen polun thumbnailiin sovelluksen files/thumbnails-kansiosta
+  // Returns the absolute path to the thumbnail in the app's files/thumbnails directory
   Future<String> getFullThumbnailPath() async {
     if (thumbnailPath.isEmpty) return '';
     if (thumbnailPath.contains('/') || thumbnailPath.contains('\\')) {
       thumbnailPath = p.basename(thumbnailPath);
     }
-    final filesDir = await IndexedBookScanner.haeSovelluksenFilesHakemisto();
+    final filesDir = await IndexedBookScanner.getAppFilesDirectory();
     final thumbFile = File(p.join(filesDir.path, 'thumbnails', thumbnailPath));
     if (await thumbFile.exists()) {
       IndexedBookScanner._existingThumbnailFiles.add(thumbnailPath);
       return thumbFile.path;
     }
-    // Toissijainen fallback aiempaan temp-välimuistiin
+    // Secondary fallback to the previous temp cache
     final tempDir = await getTemporaryDirectory();
     return p.join(tempDir.path, thumbnailPath);
   }
@@ -469,23 +469,23 @@ class _BookScanCandidate {
   final File file;
   final String displayName;
   final String ext;
-  final String kuvaNimi;
-  final String kuvaPolku;
-  final int muokkausaika;
-  final IndexedBook? vanhaKirja;
-  final bool pitaaPaivittaaKuva;
-  final bool pitaaLukeaMetatiedot;
+  final String coverFileName;
+  final String coverPath;
+  final int modifiedTime;
+  final IndexedBook? existingBook;
+  final bool shouldUpdateCover;
+  final bool shouldReadMetadata;
 
   const _BookScanCandidate({
     required this.file,
     required this.displayName,
     required this.ext,
-    required this.kuvaNimi,
-    required this.kuvaPolku,
-    required this.muokkausaika,
-    required this.vanhaKirja,
-    required this.pitaaPaivittaaKuva,
-    required this.pitaaLukeaMetatiedot,
+    required this.coverFileName,
+    required this.coverPath,
+    required this.modifiedTime,
+    required this.existingBook,
+    required this.shouldUpdateCover,
+    required this.shouldReadMetadata,
   });
 }
 
@@ -498,22 +498,22 @@ class IndexedBookScanner {
   static final StreamController<BookScanEvent> _scanEventController =
       StreamController<BookScanEvent>.broadcast();
 
-  /// Reaaliaikainen tapahtumavirta skannatuista kirjoista ja edistymisestä.
+  /// Real-time event stream of scanned books and scan progress.
   static Stream<BookScanEvent> get scanEvents => _scanEventController.stream;
 
-  /// Viimeisin taustaskannauksen edistymistila.
+  /// Latest background scan progress state.
   static final ValueNotifier<BookScanEvent?> scanProgressNotifier =
       ValueNotifier<BookScanEvent?>(null);
 
-  static void _lahetaScanEvent(BookScanEvent event) {
+  static void _emitScanEvent(BookScanEvent event) {
     scanProgressNotifier.value = event.isScanning ? event : null;
     if (!_scanEventController.isClosed) {
       _scanEventController.add(event);
     }
   }
 
-  static List<IndexedBook> _jarjestaKirjat(Iterable<IndexedBook> kirjat) {
-    final list = kirjat.toList();
+  static List<IndexedBook> _sortBooks(Iterable<IndexedBook> books) {
+    final list = books.toList();
     list.sort((a, b) {
       int cmp = b.lastReadTimestamp.compareTo(a.lastReadTimestamp);
       if (cmp == 0) return a.title.compareTo(b.title);
@@ -522,7 +522,7 @@ class IndexedBookScanner {
     return list;
   }
 
-  static Future<void> _paivitaThumbnailValimuisti(String thumbsPath) async {
+  static Future<void> _refreshThumbnailCache(String thumbsPath) async {
     _cachedThumbnailsDirPath = thumbsPath;
     try {
       final dir = Directory(thumbsPath);
@@ -544,9 +544,9 @@ class IndexedBookScanner {
     } catch (_) {}
   }
 
-  /// Hakee sovelluksen oman 'files'-datahakemiston, jonne tallennetaan
-  /// kirja_indeksi.json sekä kansikuvat (thumbnails).
-  static Future<Directory> haeSovelluksenFilesHakemisto() async {
+  /// Gets the app's own 'files' data directory where kirja_indeksi.json
+  /// and cover thumbnails are stored.
+  static Future<Directory> getAppFilesDirectory() async {
     Directory filesDir;
     try {
       filesDir = await getApplicationSupportDirectory();
@@ -561,42 +561,42 @@ class IndexedBookScanner {
     return filesDir;
   }
 
-  static Future<List<IndexedBook>> lueIndeksi() => _lueIndeksi();
+  static Future<List<IndexedBook>> lueIndeksi() => _readIndex();
 
-  static Future<List<IndexedBook>> _lueIndeksi() async {
+  static Future<List<IndexedBook>> _readIndex() async {
     try {
-      final filesDir = await haeSovelluksenFilesHakemisto();
+      final filesDir = await getAppFilesDirectory();
       final thumbsPath = p.join(filesDir.path, 'thumbnails');
       _cachedThumbnailsDirPath = thumbsPath;
       if (!_thumbnailsCacheInitialized) {
-        await _paivitaThumbnailValimuisti(thumbsPath);
+        await _refreshThumbnailCache(thumbsPath);
       }
 
-      final indeksiTiedosto = File('${filesDir.path}/kirja_indeksi.json');
-      if (!await indeksiTiedosto.exists()) {
-        // Tarkistetaan vanha documents-hakemisto kertaluonteista migraatiota varten
+      final indexFile = File('${filesDir.path}/kirja_indeksi.json');
+      if (!await indexFile.exists()) {
+        // Check the old documents directory for a one-time migration
         try {
           final docDir = await getApplicationDocumentsDirectory();
           if (docDir.path != filesDir.path) {
-            final vanhaTiedosto = File('${docDir.path}/kirja_indeksi.json');
-            if (await vanhaTiedosto.exists()) {
-              final String vanhaSisalto = await vanhaTiedosto.readAsString();
-              await indeksiTiedosto.writeAsString(vanhaSisalto);
-              // Poistetaan vanha kopio migraation jälkeen, ettei tyhjennys herätä sitä henkiin
+            final oldFile = File('${docDir.path}/kirja_indeksi.json');
+            if (await oldFile.exists()) {
+              final String oldContent = await oldFile.readAsString();
+              await indexFile.writeAsString(oldContent);
+              // Delete the old copy after migration so clearing does not resurrect it
               try {
-                await vanhaTiedosto.delete();
+                await oldFile.delete();
               } catch (_) {}
-              final List<dynamic> jsonLista = jsonDecode(vanhaSisalto);
-              return jsonLista.map((item) => IndexedBook.fromJson(item)).toList();
+              final List<dynamic> jsonList = jsonDecode(oldContent);
+              return jsonList.map((item) => IndexedBook.fromJson(item)).toList();
             }
           }
         } catch (_) {}
         return [];
       }
 
-      final String sisalto = await indeksiTiedosto.readAsString();
-      final List<dynamic> jsonLista = jsonDecode(sisalto);
-      return jsonLista.map((item) => IndexedBook.fromJson(item)).toList();
+      final String content = await indexFile.readAsString();
+      final List<dynamic> jsonList = jsonDecode(content);
+      return jsonList.map((item) => IndexedBook.fromJson(item)).toList();
     } catch (e) {
       return [];
     }
@@ -604,9 +604,9 @@ class IndexedBookScanner {
 
   static const String _prefCalibreMetadataMtime = 'calibre_metadata_last_mtime_v1';
 
-  /// Muodostaa tai päivittää [IndexedBook]-olion `/Books/calibre_metadata.json`-tietueesta
-  /// säilyttäen kaikki käyttäjän omat lukutiedot (lukukohta, edistyminen, suosikit, kokoelmat, kansikuva).
-  static IndexedBook sovellaCalibreMetatiedot({
+  /// Creates or updates an [IndexedBook] from a `/Books/calibre_metadata.json` record
+  /// while preserving all user reading data (position, progress, favorites, collections, cover).
+  static IndexedBook applyCalibreMetadata({
     required CalibreBookMetadata calibreMeta,
     required String path,
     required bool isPdf,
@@ -622,7 +622,7 @@ class IndexedBookScanner {
           ? calibreMeta.title
           : (vanhaKirja?.title.isNotEmpty == true
               ? vanhaKirja!.title
-              : p.basenameWithoutExtension(BookStorageService.puraTiedostonimi(path))),
+              : p.basenameWithoutExtension(BookStorageService.extractFileName(path))),
       path: path,
       isPdf: isPdf,
       thumbnailPath: thumbnailPath,
@@ -656,73 +656,73 @@ class IndexedBookScanner {
     );
   }
 
-  static Future<void> _tallennaIndeksi(List<IndexedBook> kirjat, {Directory? filesDir}) async {
-    final dir = filesDir ?? await haeSovelluksenFilesHakemisto();
-    final indeksiTiedosto = File('${dir.path}/kirja_indeksi.json');
-    final tempTiedosto = File('${dir.path}/kirja_indeksi.json.tmp');
-    final String jsonSisalto = jsonEncode(kirjat.map((k) => k.toJson()).toList());
-    // Atominen tallennus (.tmp -> rename) estää indeksin vioittumisen äkillisessä sammutuksessa
-    await tempTiedosto.writeAsString(jsonSisalto, flush: true);
+  static Future<void> _saveIndex(List<IndexedBook> books, {Directory? filesDir}) async {
+    final dir = filesDir ?? await getAppFilesDirectory();
+    final indexFile = File('${dir.path}/kirja_indeksi.json');
+    final tempFile = File('${dir.path}/kirja_indeksi.json.tmp');
+    final String jsonContent = jsonEncode(books.map((k) => k.toJson()).toList());
+    // Atomic write (.tmp -> rename) prevents index corruption on sudden shutdown
+    await tempFile.writeAsString(jsonContent, flush: true);
     try {
-      await tempTiedosto.rename(indeksiTiedosto.path);
+      await tempFile.rename(indexFile.path);
     } catch (_) {
-      await indeksiTiedosto.writeAsString(jsonSisalto, flush: true);
-      if (await tempTiedosto.exists()) {
-        await tempTiedosto.delete();
+      await indexFile.writeAsString(jsonContent, flush: true);
+      if (await tempFile.exists()) {
+        await tempFile.delete();
       }
     }
   }
 
-  /// Muuntaa hakemistossa olevat .mobi/.prc-tiedostot EPUB-muotoon taustasäikeessä
-  /// (tukee sekä suoralukua että SAF-tilaa).
-  static Future<void> _muunnaMobiTiedostotEpubiksiTaustalla(Directory? dir) async {
+  /// Converts .mobi/.prc files in the directory to EPUB in the background
+  /// (supports both direct file access and SAF mode).
+  static Future<void> _convertMobiFilesToEpubInBackground(Directory? dir) async {
     if (BookStorageService.instance.isSafMode) {
-      final mobit = await BookStorageService.instance.listaaKirjat(
+      final mobis = await BookStorageService.instance.listaaKirjat(
         paatteet: const ['.mobi', '.prc'],
       );
-      if (mobit.isEmpty) return;
+      if (mobis.isEmpty) return;
 
       final tempDir = await getTemporaryDirectory();
-      for (final mobi in mobit) {
-        String? tempEpubPolku;
+      for (final mobi in mobis) {
+        String? tempEpubPath;
         try {
-          final String epubNimi = '${mobi.nameWithoutExtension}.epub';
-          final String? olemassa = await BookStorageService.instance.etsiKirjaNimella(epubNimi);
-          if (olemassa == null) {
-            final localMobi = await BookStorageService.instance.valmisteleLukuTiedosto(
+          final String epubName = '${mobi.nameWithoutExtension}.epub';
+          final String? existing = await BookStorageService.instance.findBookByName(epubName);
+          if (existing == null) {
+            final localMobi = await BookStorageService.instance.prepareReadableFile(
               mobi.location,
               tiedostonimi: mobi.name,
               muokkausaika: mobi.lastModified,
             );
-            tempEpubPolku = p.join(
+            tempEpubPath = p.join(
               tempDir.path,
-              'mobi_conv_${DateTime.now().millisecondsSinceEpoch}_$epubNimi',
+              'mobi_conv_${DateTime.now().millisecondsSinceEpoch}_$epubName',
             );
-            final String kohde = tempEpubPolku;
+            final String target = tempEpubPath;
             await Isolate.run(() async {
-              await MobiToEpubConverter.muunnaEpubiksi(
+              await MobiToEpubConverter.convertToEpub(
                 File(localMobi),
-                kohdeEpubPolku: kohde,
+                kohdeEpubPolku: target,
               );
             }).timeout(const Duration(seconds: 20));
 
-            if (await File(kohde).exists()) {
-              final writtenUri = await BookStorageService.instance.kirjoitaTiedostoPolusta(
-                kohde,
-                epubNimi,
+            if (await File(target).exists()) {
+              final writtenUri = await BookStorageService.instance.writeFileFromPath(
+                target,
+                epubName,
               );
               if (writtenUri != null) {
-                await BookStorageService.instance.poistaTiedosto(mobi.location);
+                await BookStorageService.instance.deleteFile(mobi.location);
               }
             }
           } else {
-            await BookStorageService.instance.poistaTiedosto(mobi.location);
+            await BookStorageService.instance.deleteFile(mobi.location);
           }
         } catch (_) {
         } finally {
-          if (tempEpubPolku != null) {
+          if (tempEpubPath != null) {
             try {
-              final f = File(tempEpubPolku);
+              final f = File(tempEpubPath);
               if (await f.exists()) await f.delete();
             } catch (_) {}
           }
@@ -733,57 +733,57 @@ class IndexedBookScanner {
 
     if (dir == null) return;
     final String dirPath = dir.path;
-    final List<String> mobiPolut =
-        await Isolate.run(() => _listaaMobiPolutIsolatessa(dirPath));
+    final List<String> mobiPaths =
+        await Isolate.run(() => _listMobiPathsInIsolate(dirPath));
 
-    for (final mobiPolku in mobiPolut) {
+    for (final mobiPath in mobiPaths) {
       try {
-        final String epubPolku = p.setExtension(mobiPolku, '.epub');
-        if (!await File(epubPolku).exists()) {
+        final String epubPath = p.setExtension(mobiPath, '.epub');
+        if (!await File(epubPath).exists()) {
           await Isolate.run(() async {
-            await MobiToEpubConverter.muunnaEpubiksi(
-              File(mobiPolku),
-              kohdeEpubPolku: epubPolku,
+            await MobiToEpubConverter.convertToEpub(
+              File(mobiPath),
+              kohdeEpubPolku: epubPath,
             );
           }).timeout(const Duration(seconds: 20));
         }
-        if (await File(epubPolku).exists()) {
-          await File(mobiPolku).delete();
+        if (await File(epubPath).exists()) {
+          await File(mobiPath).delete();
         }
       } catch (_) {}
     }
   }
 
-  /// Listaa kirjakansion .pdf- ja .epub-tiedostot hybridisti (SAF tai suoraluku).
-  static Future<List<_DiscoveredBookFile>> _listaaKirjaTiedostotHybridina(
-    String kirjakansioPolku,
+  /// Lists .pdf and .epub files in the book folder using hybrid mode (SAF or direct access).
+  static Future<List<_DiscoveredBookFile>> _listBookFilesHybrid(
+    String bookFolderPath,
     String thumbsPath,
   ) async {
     if (BookStorageService.instance.isSafMode) {
-      final safKirjat = await BookStorageService.instance.listaaKirjat(
+      final safBooks = await BookStorageService.instance.listaaKirjat(
         paatteet: const ['.pdf', '.epub'],
       );
-      final List<_DiscoveredBookFile> tulokset = [];
-      for (final f in safKirjat) {
-        final canonical = BookStorageService.normalisoiTunniste(f.location);
+      final List<_DiscoveredBookFile> results = [];
+      for (final f in safBooks) {
+        final canonical = BookStorageService.normalizeIdentifier(f.location);
         final cacheKey = md5.convert(utf8.encode(canonical)).toString();
-        final kuvaNimi = '$cacheKey.png';
-        final kuvaPolku = thumbsPath.isNotEmpty ? p.join(thumbsPath, kuvaNimi) : '';
-        final kuvaOlemassa = kuvaPolku.isNotEmpty && File(kuvaPolku).existsSync();
-        tulokset.add(_DiscoveredBookFile(
+        final coverFileName = '$cacheKey.png';
+        final coverPath = thumbsPath.isNotEmpty ? p.join(thumbsPath, coverFileName) : '';
+        final coverExists = coverPath.isNotEmpty && File(coverPath).existsSync();
+        results.add(_DiscoveredBookFile(
           path: f.location,
           displayName: f.name,
           ext: f.extension,
-          muokkausaika: f.lastModified,
-          kuvaNimi: kuvaNimi,
-          kuvaPolku: kuvaPolku,
-          kuvaOlemassa: kuvaOlemassa,
+          modifiedTime: f.lastModified,
+          coverFileName: coverFileName,
+          coverPath: coverPath,
+          coverExists: coverExists,
         ));
       }
-      return tulokset;
+      return results;
     }
 
-    Directory dir = Directory(kirjakansioPolku);
+    Directory dir = Directory(bookFolderPath);
     if (!await dir.exists() && Platform.isAndroid) {
       final alt = Directory('/sdcard/Books');
       if (await alt.exists()) dir = alt;
@@ -792,25 +792,25 @@ class IndexedBookScanner {
 
     final String dirPath = dir.path;
     return await Isolate.run(
-      () => _listaaKirjaTiedostotIsolatessa(dirPath, thumbsPath),
+      () => _listBookFilesInIsolate(dirPath, thumbsPath),
     );
   }
 
-  /// Poistaa kirjahyllyn indeksitiedoston (sekä mahdollisen vanhan documents-kopion) ja kansikuvat levyltä
-  static Future<void> tyhjennaIndeksi({bool keskeytaSkannaukset = true}) async {
+  /// Deletes the bookshelf index file (and any legacy documents copy) and cover thumbnails from disk.
+  static Future<void> clearIndex({bool keskeytaSkannaukset = true}) async {
     if (keskeytaSkannaukset) {
       _scanEpoch++;
     }
     try {
-      final filesDir = await haeSovelluksenFilesHakemisto();
+      final filesDir = await getAppFilesDirectory();
       for (final name in const ['kirja_indeksi.json', 'kirja_indeksi.json.tmp']) {
         final f = File('${filesDir.path}/$name');
         if (await f.exists()) {
           await f.delete();
         }
       }
-      // Poistetaan myös mahdollinen vanha migraatiotiedosto documents-hakemistosta,
-      // jottei _lueIndeksi() palauta poistettuja kirjoja tyhjennyksen jälkeen
+      // Also delete any legacy migration file in the documents directory,
+      // so _readIndex() does not restore deleted books after clearing
       try {
         final docDir = await getApplicationDocumentsDirectory();
         if (docDir.path != filesDir.path) {
@@ -835,15 +835,15 @@ class IndexedBookScanner {
     } catch (_) {}
   }
 
-  /// Tyhjentää Kirjat-kansion kaikista tiedostoista, nollaa kirjahyllyn indeksin
-  /// ja ilmoittaa tyhjästä kirjastosta välittömästi kuuntelijoille.
-  static Future<int> tyhjennaKirjakansio(String kirjakansioPolku) async {
+  /// Empties the books folder of all files, resets the bookshelf index,
+  /// and immediately notifies listeners of an empty library.
+  static Future<int> clearBookFolder(String kirjakansioPolku) async {
     _scanEpoch++;
-    final int poistettu = await BookStorageService.instance.tyhjennaKirjakansio(
+    final int removedCount = await BookStorageService.instance.clearBookFolder(
       suoraPolkuOverride: kirjakansioPolku,
     );
-    await tyhjennaIndeksi(keskeytaSkannaukset: true);
-    _lahetaScanEvent(const BookScanEvent(
+    await clearIndex(keskeytaSkannaukset: true);
+    _emitScanEvent(const BookScanEvent(
       books: [],
       current: 0,
       total: 0,
@@ -851,19 +851,19 @@ class IndexedBookScanner {
       statusText: 'Kirjasto tyhjä',
       isScanning: false,
     ));
-    return poistettu;
+    return removedCount;
   }
 
-  /// Poistaa yksittäisen kirjan levyltä (suoraluku tai SAF), sen kansikuvan sekä metatiedoista
-  static Future<bool> poistaYksittainenKirja(IndexedBook kirja) async {
-    bool tiedostoPoistettu = false;
+  /// Deletes a single book from disk (direct access or SAF), its cover image, and its index entry.
+  static Future<bool> deleteSingleBook(IndexedBook kirja) async {
+    bool fileDeleted = false;
     try {
-      tiedostoPoistettu = await BookStorageService.instance.poistaTiedosto(kirja.path);
+      fileDeleted = await BookStorageService.instance.deleteFile(kirja.path);
     } catch (e) {
-      debugPrint('Virhe kirjatiedoston poistossa: $e');
+      debugPrint('Error deleting book file: $e');
     }
 
-    // Poistetaan kansikuva
+    // Delete cover image
     try {
       final thumbPath = await kirja.getFullThumbnailPath();
       if (thumbPath.isNotEmpty) {
@@ -875,25 +875,24 @@ class IndexedBookScanner {
       }
     } catch (_) {}
 
-    // Poistetaan metatiedoista
+    // Remove from index metadata
     try {
-      List<IndexedBook> nykyiset = await _lueIndeksi();
-      nykyiset.removeWhere((k) => k.path == kirja.path);
-      await _tallennaIndeksi(nykyiset);
+      List<IndexedBook> current = await _readIndex();
+      current.removeWhere((k) => k.path == kirja.path);
+      await _saveIndex(current);
     } catch (_) {}
 
-    return tiedostoPoistettu;
+    return fileDeleted;
   }
 
-  /// Hakee kirjat ja synkronoi levyn tiedostot (/Books) ja metatietolistauksen.
-  /// Jos hakemistosta löytyy kirjatiedosto, jolle ei ole vielä tehty metatietoja,
-  /// luodaan metatiedot ja päivitetään indeksi automaattisesti.
+  /// Fetches books and synchronizes files on disk (/Books) with the metadata index.
+  /// If a book file is found without metadata, creates metadata and updates the index automatically.
   static Future<List<IndexedBook>> synkronoiKirjahakemisto(
     String kirjakansioPolku, {
     void Function(int current, int total, String bookName, String phase)? onProgress,
   }) async {
     final int myEpoch = ++_scanEpoch;
-    await ScreenWakeHelper.asetaNayttoPaalle(true);
+    await ScreenWakeHelper.setKeepScreenOn(true);
     try {
       Directory? dir;
       if (!BookStorageService.instance.isSafMode) {
@@ -911,23 +910,23 @@ class IndexedBookScanner {
         }
       }
 
-      // 0. Muunnetaan suoraan /Books-kansioon kopioidut .mobi/.prc-tiedostot automaattisesti EPUBiksi
-      await _muunnaMobiTiedostotEpubiksiTaustalla(dir);
-      if (_scanEpoch != myEpoch) return await _lueIndeksi();
+      // 0. Automatically convert .mobi/.prc files copied directly into /Books to EPUB
+      await _convertMobiFilesToEpubInBackground(dir);
+      if (_scanEpoch != myEpoch) return await _readIndex();
 
-      final List<IndexedBook> indeksi = await _lueIndeksi();
+      final List<IndexedBook> index = await _readIndex();
 
-      // 1. Luetaan kirjahakemiston tiedostot (SAF tai suoraluku Isolatessa)
-      final List<_DiscoveredBookFile> tiedostotLevylla =
-          await _listaaKirjaTiedostotHybridina(dir?.path ?? kirjakansioPolku, '');
-      if (_scanEpoch != myEpoch) return await _lueIndeksi();
+      // 1. Read files from the book directory (SAF or direct access in an isolate)
+      final List<_DiscoveredBookFile> filesOnDisk =
+          await _listBookFilesHybrid(dir?.path ?? kirjakansioPolku, '');
+      if (_scanEpoch != myEpoch) return await _readIndex();
 
-      // Jos /Books-kansiossa ei ole yhtään kirjaa, tyhjennetään indeksi ja kirjahylly heti
-      if (tiedostotLevylla.isEmpty) {
-        if (indeksi.isNotEmpty) {
-          await tyhjennaIndeksi(keskeytaSkannaukset: false);
+      // If /Books contains no books, clear the index and bookshelf immediately
+      if (filesOnDisk.isEmpty) {
+        if (index.isNotEmpty) {
+          await clearIndex(keskeytaSkannaukset: false);
         }
-        _lahetaScanEvent(const BookScanEvent(
+        _emitScanEvent(const BookScanEvent(
           books: [],
           current: 0,
           total: 0,
@@ -938,35 +937,35 @@ class IndexedBookScanner {
         return [];
       }
 
-      final Map<String, int> levynMuokkausajat = {
-        for (final f in tiedostotLevylla) f.path: f.muokkausaika,
+      final Map<String, int> diskModifiedTimes = {
+        for (final f in filesOnDisk) f.path: f.modifiedTime,
       };
-      final Set<String> indeksoidutPolut = indeksi.map((k) => k.path).toSet();
-      final Set<String> levynPolut = levynMuokkausajat.keys.toSet();
+      final Set<String> indexedPaths = index.map((k) => k.path).toSet();
+      final Set<String> diskPaths = diskModifiedTimes.keys.toSet();
 
-      // 2. Verrataan listoja: onko uusia kirjoja ilman metatietoja tai poistettuja tiedostoja?
-      final bool onUusiaKirjoja = levynPolut.any((polku) => !indeksoidutPolut.contains(polku));
-      final bool onPoistettuja = indeksoidutPolut.any((polku) => !levynPolut.contains(polku));
+      // 2. Compare lists: are there new books without metadata or removed files?
+      final bool hasNewBooks = diskPaths.any((path) => !indexedPaths.contains(path));
+      final bool hasRemovedBooks = indexedPaths.any((path) => !diskPaths.contains(path));
 
-      // 3. Onko tiedostoja muokattu? (Käyttäjän tallentamia kirjoja ei katsota muuttuneiksi)
-      bool onMuuttuneita = false;
-      for (final kirja in indeksi) {
-        if (kirja.hasCustomMetadata) continue;
-        final int? mtime = levynMuokkausajat[kirja.path];
-        if (mtime != null && mtime > kirja.fileModifiedTimestamp) {
-          onMuuttuneita = true;
+      // 3. Have any files been modified? (Books edited by the user are not treated as changed)
+      bool hasModifiedBooks = false;
+      for (final book in index) {
+        if (book.hasCustomMetadata) continue;
+        final int? mtime = diskModifiedTimes[book.path];
+        if (mtime != null && mtime > book.fileModifiedTimestamp) {
+          hasModifiedBooks = true;
           break;
         }
       }
 
-      // 4. Onko /Books/calibre_metadata.json ilmestynyt, muuttunut tai poistettu?
-      final bool onCalibreMuuttunut =
-          await _onkoCalibreMetatietoMuuttunut(dir?.path ?? kirjakansioPolku);
-      if (_scanEpoch != myEpoch) return await _lueIndeksi();
+      // 4. Has /Books/calibre_metadata.json appeared, changed, or been removed?
+      final bool hasCalibreChanged =
+          await _hasCalibreMetadataChanged(dir?.path ?? kirjakansioPolku);
+      if (_scanEpoch != myEpoch) return await _readIndex();
 
-      // Jos havaitaan uusia tiedostoja, poistettuja tiedostoja, muokkauksia tai
-      // päivittynyt calibre_metadata.json, luodaan/päivitetään metatiedot
-      if (onUusiaKirjoja || onPoistettuja || onMuuttuneita || onCalibreMuuttunut || indeksi.isEmpty) {
+      // If new files, removed files, modifications, or an updated calibre_metadata.json
+      // are detected, create/update metadata
+      if (hasNewBooks || hasRemovedBooks || hasModifiedBooks || hasCalibreChanged || index.isEmpty) {
         return await odotaUudelleenSkannaus(
           kirjakansioPolku,
           pakotaUudelleenSkannaus: false,
@@ -974,19 +973,19 @@ class IndexedBookScanner {
         );
       }
 
-      final lajiteltu = _jarjestaKirjat(indeksi);
-      _lahetaScanEvent(BookScanEvent(
-        books: List.unmodifiable(lajiteltu),
-        current: lajiteltu.length,
-        total: lajiteltu.length,
+      final sorted = _sortBooks(index);
+      _emitScanEvent(BookScanEvent(
+        books: List.unmodifiable(sorted),
+        current: sorted.length,
+        total: sorted.length,
         currentBookName: '',
         statusText: 'Kirjasto ajan tasalla',
         isScanning: false,
       ));
 
-      return lajiteltu;
+      return sorted;
     } finally {
-      await ScreenWakeHelper.asetaNayttoPaalle(false);
+      await ScreenWakeHelper.setKeepScreenOn(false);
     }
   }
 
@@ -994,149 +993,149 @@ class IndexedBookScanner {
     return await synkronoiKirjahakemisto(kirjakansioPolku);
   }
 
-  static Future<void> tallennaIndeksi(List<IndexedBook> kirjat) => _tallennaIndeksi(kirjat);
+  static Future<void> saveIndex(List<IndexedBook> kirjat) => _saveIndex(kirjat);
 
-  static Future<void> paivitaSivumaara(String tiedostoPolku, int yhteensaSivuja) async {
-    await paivitaLukuedistyminen(tiedostoPolku, yhteensaSivuja: yhteensaSivuja);
+  static Future<void> updatePageCount(String tiedostoPolku, int yhteensaSivuja) async {
+    await updateReadingProgress(tiedostoPolku, yhteensaSivuja: yhteensaSivuja);
   }
 
-  /// Päivittää kirjan kokonaissivumäärän ja/tai kumulatiivisesti kirjan alusta
-  /// lasketun lukuedistymisprosentin (0.0 .. 1.0) indeksiin.
-  static Future<void> paivitaLukuedistyminen(
+  /// Updates the book's total page count and/or cumulative reading progress ratio
+  /// (0.0 .. 1.0) calculated from the start of the book in the index.
+  static Future<void> updateReadingProgress(
     String tiedostoPolku, {
     int? yhteensaSivuja,
     double? edistymisSuhde,
   }) async {
     if ((yhteensaSivuja == null || yhteensaSivuja <= 0) && edistymisSuhde == null) return;
-    final nykyisetKirjat = await _lueIndeksi();
-    final canonical = BookStorageService.normalisoiTunniste(tiedostoPolku);
-    final idx = nykyisetKirjat.indexWhere(
-      (k) => k.path == tiedostoPolku || BookStorageService.normalisoiTunniste(k.path) == canonical,
+    final currentBooks = await _readIndex();
+    final canonical = BookStorageService.normalizeIdentifier(tiedostoPolku);
+    final idx = currentBooks.indexWhere(
+      (k) => k.path == tiedostoPolku || BookStorageService.normalizeIdentifier(k.path) == canonical,
     );
     if (idx == -1) return;
 
-    bool muuttui = false;
+    bool changed = false;
     if (yhteensaSivuja != null &&
         yhteensaSivuja > 0 &&
-        nykyisetKirjat[idx].totalPages != yhteensaSivuja) {
-      nykyisetKirjat[idx].totalPages = yhteensaSivuja;
-      muuttui = true;
+        currentBooks[idx].totalPages != yhteensaSivuja) {
+      currentBooks[idx].totalPages = yhteensaSivuja;
+      changed = true;
     }
     if (edistymisSuhde != null) {
       final clamped = edistymisSuhde.clamp(0.0, 1.0);
-      if ((nykyisetKirjat[idx].readProgressRatio - clamped).abs() > 0.0005) {
-        nykyisetKirjat[idx].readProgressRatio = clamped;
-        muuttui = true;
+      if ((currentBooks[idx].readProgressRatio - clamped).abs() > 0.0005) {
+        currentBooks[idx].readProgressRatio = clamped;
+        changed = true;
       }
-      if (clamped >= 0.995 && !nykyisetKirjat[idx].isFinished) {
-        nykyisetKirjat[idx].isFinished = true;
-        muuttui = true;
+      if (clamped >= 0.995 && !currentBooks[idx].isFinished) {
+        currentBooks[idx].isFinished = true;
+        changed = true;
       }
     }
-    if (muuttui) {
-      await _tallennaIndeksi(nykyisetKirjat);
-    }
-  }
-
-  static Future<void> paivitaLukutilanne(String tiedostoPolku, int sivu, {double scrollRatio = 0.0}) async {
-    List<IndexedBook> nykyisetKirjat = await _lueIndeksi();
-    int indeksi = nykyisetKirjat.indexWhere((k) => k.path == tiedostoPolku);
-
-    if (indeksi != -1) {
-      nykyisetKirjat[indeksi].lastReadPage = sivu;
-      nykyisetKirjat[indeksi].lastReadScrollRatio = scrollRatio;
-      nykyisetKirjat[indeksi].lastReadTimestamp = DateTime.now().millisecondsSinceEpoch;
-      if (nykyisetKirjat[indeksi].totalPages > 0 &&
-          sivu >= nykyisetKirjat[indeksi].totalPages) {
-        nykyisetKirjat[indeksi].isFinished = true;
-      }
-      await _tallennaIndeksi(nykyisetKirjat);
+    if (changed) {
+      await _saveIndex(currentBooks);
     }
   }
 
-  static Future<void> paivitaKirjanTiedot(IndexedBook paivitettyKirja) async {
-    List<IndexedBook> nykyisetKirjat = await _lueIndeksi();
-    int indeksi = nykyisetKirjat.indexWhere((k) => k.path == paivitettyKirja.path);
+  static Future<void> updateReadingStatus(String tiedostoPolku, int sivu, {double scrollRatio = 0.0}) async {
+    List<IndexedBook> currentBooks = await _readIndex();
+    int index = currentBooks.indexWhere((k) => k.path == tiedostoPolku);
 
-    if (indeksi != -1) {
+    if (index != -1) {
+      currentBooks[index].lastReadPage = sivu;
+      currentBooks[index].lastReadScrollRatio = scrollRatio;
+      currentBooks[index].lastReadTimestamp = DateTime.now().millisecondsSinceEpoch;
+      if (currentBooks[index].totalPages > 0 &&
+          sivu >= currentBooks[index].totalPages) {
+        currentBooks[index].isFinished = true;
+      }
+      await _saveIndex(currentBooks);
+    }
+  }
+
+  static Future<void> updateBookMetadata(IndexedBook paivitettyKirja) async {
+    List<IndexedBook> currentBooks = await _readIndex();
+    int index = currentBooks.indexWhere((k) => k.path == paivitettyKirja.path);
+
+    if (index != -1) {
       paivitettyKirja.hasCustomMetadata = true;
       paivitettyKirja.metadataSource = 'custom';
-      final int mtime = await BookStorageService.instance.haeMuokkausaika(paivitettyKirja.path);
+      final int mtime = await BookStorageService.instance.getModifiedTime(paivitettyKirja.path);
       if (mtime > 0) {
         paivitettyKirja.fileModifiedTimestamp = mtime;
       }
-      nykyisetKirjat[indeksi] = paivitettyKirja;
-      await _tallennaIndeksi(nykyisetKirjat);
+      currentBooks[index] = paivitettyKirja;
+      await _saveIndex(currentBooks);
     }
   }
 
-  /// Päivittää kirjan otsikon (metaotsikko) ja tallentaa sen
-  static Future<bool> paivitaKirjanOtsikko(String tiedostoPolku, String uusiOtsikko) async {
+  /// Updates the book title (metadata title) and saves it.
+  static Future<bool> updateBookTitle(String tiedostoPolku, String uusiOtsikko) async {
     final cleanTitle = uusiOtsikko.trim().replaceAll(RegExp(r'\s+'), ' ');
     if (cleanTitle.isEmpty) return false;
 
-    List<IndexedBook> nykyisetKirjat = await _lueIndeksi();
-    int indeksi = nykyisetKirjat.indexWhere((k) => k.path == tiedostoPolku);
+    List<IndexedBook> currentBooks = await _readIndex();
+    int index = currentBooks.indexWhere((k) => k.path == tiedostoPolku);
 
-    if (indeksi != -1) {
-      final kirja = nykyisetKirjat[indeksi];
-      kirja.title = cleanTitle;
-      kirja.hasCustomMetadata = true;
-      kirja.metadataSource = 'custom';
-      final int mtime = await BookStorageService.instance.haeMuokkausaika(kirja.path);
+    if (index != -1) {
+      final book = currentBooks[index];
+      book.title = cleanTitle;
+      book.hasCustomMetadata = true;
+      book.metadataSource = 'custom';
+      final int mtime = await BookStorageService.instance.getModifiedTime(book.path);
       if (mtime > 0) {
-        kirja.fileModifiedTimestamp = mtime;
+        book.fileModifiedTimestamp = mtime;
       }
-      await _tallennaIndeksi(nykyisetKirjat);
+      await _saveIndex(currentBooks);
       return true;
     }
     return false;
   }
 
-  static Future<bool> _onkoCalibreMetatietoMuuttunut(String kirjakansioPolku) async {
+  static Future<bool> _hasCalibreMetadataChanged(String bookFolderPath) async {
     try {
       final storage = BookStorageService.instance;
-      final String? calibreLoc = await storage.etsiKirjaNimella(
+      final String? calibreLoc = await storage.findBookByName(
         CalibreMetadataService.metadataFileName,
-        suoraPolkuOverride: kirjakansioPolku,
+        suoraPolkuOverride: bookFolderPath,
       );
-      final int nykyinenCalibreMtime =
-          calibreLoc != null ? await storage.haeMuokkausaika(calibreLoc) : 0;
+      final int currentCalibreMtime =
+          calibreLoc != null ? await storage.getModifiedTime(calibreLoc) : 0;
       final prefs = await SharedPreferences.getInstance();
-      final int edellinenCalibreMtime = prefs.getInt(_prefCalibreMetadataMtime) ?? -1;
-      return nykyinenCalibreMtime != edellinenCalibreMtime;
+      final int previousCalibreMtime = prefs.getInt(_prefCalibreMetadataMtime) ?? -1;
+      return currentCalibreMtime != previousCalibreMtime;
     } catch (_) {
       return false;
     }
   }
 
-  static Future<bool> tarkistaMuutoksetTaustalla(String kirjakansioPolku, List<IndexedBook> nykyinenIndeksi) async {
-    final filesDir = await haeSovelluksenFilesHakemisto();
+  static Future<bool> checkForChangesInBackground(String kirjakansioPolku, List<IndexedBook> nykyinenIndeksi) async {
+    final filesDir = await getAppFilesDirectory();
     final String thumbsPath = p.join(filesDir.path, 'thumbnails');
 
-    // 0. Tarkistetaan onko /Books/calibre_metadata.json ilmestynyt, muuttunut tai poistettu
-    if (await _onkoCalibreMetatietoMuuttunut(kirjakansioPolku)) {
+    // 0. Check if /Books/calibre_metadata.json has appeared, changed, or been removed
+    if (await _hasCalibreMetadataChanged(kirjakansioPolku)) {
       return true;
     }
 
-    final List<_DiscoveredBookFile> tiedostotLevylla =
-        await _listaaKirjaTiedostotHybridina(kirjakansioPolku, thumbsPath);
+    final List<_DiscoveredBookFile> filesOnDisk =
+        await _listBookFilesHybrid(kirjakansioPolku, thumbsPath);
 
-    // 1. Määrä on muuttunut
-    if (tiedostotLevylla.length != nykyinenIndeksi.length) return true;
+    // 1. File count has changed
+    if (filesOnDisk.length != nykyinenIndeksi.length) return true;
 
-    final Map<String, _DiscoveredBookFile> levynKartta = {
-      for (final f in tiedostotLevylla) f.path: f,
+    final Map<String, _DiscoveredBookFile> diskMap = {
+      for (final f in filesOnDisk) f.path: f,
     };
 
-    // 2. Tarkistetaan onko tiedostoja muokattu tai onko thumbnail poistettu
-    for (final kirja in nykyinenIndeksi) {
-      final diskFile = levynKartta[kirja.path];
-      if (diskFile == null) return true; // Tiedosto kadonnut
+    // 2. Check if files were modified or if a thumbnail was deleted
+    for (final book in nykyinenIndeksi) {
+      final diskFile = diskMap[book.path];
+      if (diskFile == null) return true; // File missing
 
-      if (diskFile.muokkausaika > kirja.fileModifiedTimestamp) return true;
+      if (diskFile.modifiedTime > book.fileModifiedTimestamp) return true;
 
-      if (kirja.thumbnailPath.isNotEmpty && !diskFile.kuvaOlemassa) return true;
+      if (book.thumbnailPath.isNotEmpty && !diskFile.coverExists) return true;
     }
 
     return false;
@@ -1144,10 +1143,10 @@ class IndexedBookScanner {
 
   static String? _cleanPdfString(String? raw) {
     if (raw == null) return null;
-    return TextEncodingHelper.puraPdfMerkkijono(raw);
+    return TextEncodingHelper.decodePdfString(raw);
   }
 
-  /// Poimii PDF-sanakirjasisällöstä avaimen arvon ottaen huomioon tasapainotetut sulut ja heksajonot
+  /// Extracts a key's value from PDF dictionary content, respecting balanced parentheses and hex strings.
   static String? _extractPdfDictEntry(String content, String key) {
     final keyPattern = RegExp('/$key(?=[\\s(/<])');
     final matches = keyPattern.allMatches(content);
@@ -1165,7 +1164,7 @@ class IndexedBookScanner {
       if (idx >= content.length) continue;
 
       if (content[idx] == '(') {
-        // Luetaan merkkijonoliteraali (...) ottaen huomioon tasapainotetut ja paetut sulut
+        // Read string literal (...) handling balanced and escaped parentheses
         int depth = 0;
         bool escaped = false;
         final int start = idx + 1;
@@ -1194,7 +1193,7 @@ class IndexedBookScanner {
           }
         }
       } else if (content[idx] == '<' && idx + 1 < content.length && content[idx + 1] != '<') {
-        // Heksadesimaalimerkkijono <...>
+        // Hexadecimal string <...>
         final end = content.indexOf('>', idx);
         if (end != -1) {
           final raw = content.substring(idx, end + 1);
@@ -1208,32 +1207,32 @@ class IndexedBookScanner {
     return null;
   }
 
-  /// Suodattaa ja siistii PDF-metatiedoista poimitun otsikon.
-  /// Hylkää geneeriset roskanimikkeet (Untitled, Document1, Chapter 1, Cover jne.),
-  /// jotta selkeä tiedostonimi ei tule ylikirjoitetuksi huonolla metatiedolla.
-  static String? _siistiPdfOtsikko(String? rawTitle, String tiedostoNimi) {
+  /// Filters and cleans a title extracted from PDF metadata.
+  /// Rejects generic junk titles (Untitled, Document1, Chapter 1, Cover, etc.)
+  /// so a clean filename is not overwritten by poor metadata.
+  static String? _cleanPdfTitle(String? rawTitle, String fileName) {
     if (rawTitle == null) return null;
-    String title = TextEncodingHelper.korjaaMerkistovirheet(rawTitle).trim();
+    String title = TextEncodingHelper.fixEncodingErrors(rawTitle).trim();
     if (title.isEmpty) return null;
 
-    // 1. Poistetaan "Microsoft Word - " etuliite
+    // 1. Strip "Microsoft Word - " prefix
     if (title.toLowerCase().startsWith('microsoft word - ')) {
       title = title.substring(17).trim();
     }
-    // Poistetaan LibreOffice / OpenOffice etuliitteet
+    // Strip LibreOffice / OpenOffice prefixes
     if (title.toLowerCase().startsWith('libreoffice ') || title.toLowerCase().startsWith('openoffice ')) {
       title = title.replaceFirst(RegExp(r'^(?:libreoffice|openoffice)\s+[\d.]*\s*[-–—:]*\s*', caseSensitive: false), '').trim();
     }
 
-    // 2. Poistetaan tiedostopääte otsikon lopusta, jos sellainen on jäänyt
+    // 2. Strip trailing file extension if present
     title = title.replaceFirst(RegExp(r'\.(?:pdf|docx?|odt|rtf|epub|txt)$', caseSensitive: false), '').trim();
 
-    // 3. Poistetaan hakemistopolku, jos otsikko olikin tiedostopolku
+    // 3. Strip directory path if the title was a file path
     if (title.contains('/') || title.contains(r'\')) {
       title = p.basenameWithoutExtension(title).trim();
     }
 
-    // 4. Poistetaan ympäröivät lainausmerkit tai sulut
+    // 4. Strip surrounding quotes or parentheses
     if ((title.startsWith('"') && title.endsWith('"')) ||
         (title.startsWith("'") && title.endsWith("'")) ||
         (title.startsWith('(') && title.endsWith(')'))) {
@@ -1244,16 +1243,15 @@ class IndexedBookScanner {
 
     if (title.isEmpty) return null;
 
-    // 5. Tarkistetaan onko kyseessä roskanimike (junk title)
-    // Jos pelkkiä numeroita tai erikoismerkkejä
+    // 5. Check for junk titles (digits only or punctuation only)
     if (RegExp(r'^\d+$').hasMatch(title) || RegExp(r'^[^a-zA-Z0-9äöåÄÖÅ]+$').hasMatch(title)) {
       return null;
     }
 
     final lower = title.toLowerCase();
 
-    // Tunnetut geneeriset roskanimikkeet
-    const roskat = {
+    // Known generic junk titles
+    const junkTitles = {
       'untitled',
       'nimetön',
       'ei nimeä',
@@ -1304,9 +1302,9 @@ class IndexedBookScanner {
       'test',
     };
 
-    if (roskat.contains(lower)) return null;
+    if (junkTitles.contains(lower)) return null;
 
-    // Tarkistetaan numeroidut roskat (esim. "Document1", "Chapter 1", "Luku 1", "Slide 1")
+    // Check numbered junk titles (e.g. "Document1", "Chapter 1", "Luku 1", "Slide 1")
     if (RegExp(r'^(?:document|doc|asiakirja|slide|dia|page|sivu|chapter|luku|osa)\s*\d+$', caseSensitive: false).hasMatch(title)) {
       return null;
     }
@@ -1314,14 +1312,14 @@ class IndexedBookScanner {
     return title;
   }
 
-  /// Suodattaa pois geneeriset kirjailijat (esim. "Administrator", "User", "Scanner")
-  static String? _siistiPdfKirjailija(String? rawAuthor) {
+  /// Filters out generic authors (e.g. "Administrator", "User", "Scanner").
+  static String? _cleanPdfAuthor(String? rawAuthor) {
     if (rawAuthor == null) return null;
-    final author = TextEncodingHelper.korjaaMerkistovirheet(rawAuthor).trim();
+    final author = TextEncodingHelper.fixEncodingErrors(rawAuthor).trim();
     if (author.isEmpty) return null;
 
     final lower = author.toLowerCase();
-    const roskat = {
+    const junkAuthors = {
       'administrator',
       'admin',
       'user',
@@ -1336,11 +1334,11 @@ class IndexedBookScanner {
       'tuntematon',
       'root',
     };
-    if (roskat.contains(lower)) return null;
+    if (junkAuthors.contains(lower)) return null;
     return author;
   }
 
-  static Map<String, dynamic> _extractPdfMetadata(File file, {String tiedostoNimi = ''}) {
+  static Map<String, dynamic> _extractPdfMetadata(File file, {String fileName = ''}) {
     try {
       final length = file.lengthSync();
       final headerLength = length < 131072 ? length : 131072;
@@ -1353,7 +1351,7 @@ class IndexedBookScanner {
         tailBytes = raf.readSync(length - tailStart);
       }
 
-      // 1. Luetaan XMP-metatietopakkaus (jos olemassa, aina standardi UTF-8)
+      // 1. Read XMP metadata packet (if present, always standard UTF-8)
       String? xmpTitle;
       String? xmpAuthor;
       String? xmpPublisher;
@@ -1374,7 +1372,7 @@ class IndexedBookScanner {
           }
           if (rawXmpTitle != null) {
             final cleaned = rawXmpTitle.replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim();
-            xmpTitle = _siistiPdfOtsikko(cleaned, tiedostoNimi);
+            xmpTitle = _cleanPdfTitle(cleaned, fileName);
           }
 
           // dc:creator / author
@@ -1386,7 +1384,7 @@ class IndexedBookScanner {
           }
           if (rawXmpAuth != null) {
             final cleaned = rawXmpAuth.replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim();
-            xmpAuthor = _siistiPdfKirjailija(cleaned);
+            xmpAuthor = _cleanPdfAuthor(cleaned);
           }
 
           // dc:publisher
@@ -1397,16 +1395,16 @@ class IndexedBookScanner {
             rawXmpPub = xPubSimple?.group(1);
           }
           if (rawXmpPub != null) {
-            xmpPublisher = TextEncodingHelper.korjaaMerkistovirheet(rawXmpPub.replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim());
+            xmpPublisher = TextEncodingHelper.fixEncodingErrors(rawXmpPub.replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim());
           }
         }
       } catch (_) {}
 
-      // 2. Luetaan PDF Info Dictionary (/Title, /Author jne.)
+      // 2. Read PDF Info Dictionary (/Title, /Author, etc.)
       String sample = latin1.decode(headerBytes, allowInvalid: true) +
           (tailBytes.isNotEmpty ? latin1.decode(tailBytes, allowInvalid: true) : '');
 
-      // Etsitään Info-objekti: /Info X 0 R
+      // Look up Info object: /Info X 0 R
       String? infoDictContent;
       final infoRefMatch = RegExp(r'/Info\s+(\d+)\s+(\d+)\s+R').firstMatch(sample);
       if (infoRefMatch != null) {
@@ -1415,8 +1413,8 @@ class IndexedBookScanner {
         final objPattern = RegExp('$objNum\\s+$objGen\\s+obj\\s*<<([\\s\\S]*?)>>\\s*(?:endobj|stream)');
         var objMatch = objPattern.firstMatch(sample);
 
-        // Jos Info-objekti ei osunut alku- tai loppupalaseen, mutta tiedosto on suurempi,
-        // etsitään xref-taulun avulla tai luetaan objektin sijainti suoraan
+        // If the Info object was not in the head or tail chunk of a larger file,
+        // look it up via the xref table or read the object offset directly
         if (objMatch == null && length > 262144) {
           try {
             final startXrefMatch = RegExp(r'startxref\s+(\d+)\s+%%EOF').firstMatch(sample);
@@ -1449,7 +1447,7 @@ class IndexedBookScanner {
         }
       }
 
-      // Jos Info-sanakirjaa ei löytynyt spesifisti, etsitään /Info << ... >> suoraan
+      // If no specific Info dictionary was found, search for /Info << ... >> directly
       if (infoDictContent == null) {
         final directInfoMatch = RegExp(r'/Info\s*<<([\s\S]*?)>>').firstMatch(sample);
         if (directInfoMatch != null) {
@@ -1459,7 +1457,7 @@ class IndexedBookScanner {
 
       raf.closeSync();
 
-      // Poimitaan arvot: käytetään ensisijaisesti Info-sanakirjaa
+      // Extract values: prefer the Info dictionary
       String? title;
       String? author;
       String? publisher;
@@ -1469,10 +1467,10 @@ class IndexedBookScanner {
 
       if (infoDictContent != null) {
         final rawTitle = _extractPdfDictEntry(infoDictContent, 'Title');
-        title = _siistiPdfOtsikko(rawTitle, tiedostoNimi);
+        title = _cleanPdfTitle(rawTitle, fileName);
 
         final rawAuthor = _extractPdfDictEntry(infoDictContent, 'Author');
-        author = _siistiPdfKirjailija(rawAuthor);
+        author = _cleanPdfAuthor(rawAuthor);
 
         publisher = _extractPdfDictEntry(infoDictContent, 'Producer') ??
             _extractPdfDictEntry(infoDictContent, 'Creator');
@@ -1492,17 +1490,17 @@ class IndexedBookScanner {
         }
       }
 
-      // Jos Info-sanakirjassa ei ollut otsikkoa, kokeillaan XMP-otsikkoa
+      // If the Info dictionary had no title, try the XMP title
       if (title == null || title.isEmpty) {
         title = xmpTitle;
       }
 
-      // Jos vieläkään ei löytynyt otsikkoa, etsitään sanakirjoista, jotka EIVÄT ole kirjanmerkkejä (ei /Parent tai /Dest)
+      // If still no title, scan dictionaries that are NOT bookmarks (no /Parent or /Dest)
       if (title == null || title.isEmpty) {
         final allDicts = RegExp(r'<<([\s\S]*?)>>').allMatches(sample);
         for (final dMatch in allDicts) {
           final dictStr = dMatch.group(1)!;
-          // Ohitetaan outline- ja linkkisanakirjat
+          // Skip outline and link dictionaries
           if (dictStr.contains('/Parent') ||
               dictStr.contains('/Dest') ||
               dictStr.contains('/Next') ||
@@ -1513,7 +1511,7 @@ class IndexedBookScanner {
           }
           if (dictStr.contains('/Title')) {
             final candidateTitle = _extractPdfDictEntry(dictStr, 'Title');
-            final cleaned = _siistiPdfOtsikko(candidateTitle, tiedostoNimi);
+            final cleaned = _cleanPdfTitle(candidateTitle, fileName);
             if (cleaned != null && cleaned.isNotEmpty) {
               title = cleaned;
               break;
@@ -1538,10 +1536,10 @@ class IndexedBookScanner {
     }
   }
 
-  /// Yhdistää kirjan mahdollisen vanhan indeksitiedon ja SharedPreferences-lukukohdan.
-  /// Varmistaa, että lukutiedot palautuvat automaattisesti kirjahyllyyn myös silloin,
-  /// kun /Books-hakemisto tai kirja_indeksi.json on tyhjennetty ja kirjat tuotu takaisin.
-  static ({int page, double scrollRatio, int timestamp}) palautaLukutiedot(
+  /// Combines any existing index reading data with the saved SharedPreferences reading position.
+  /// Ensures reading data is automatically restored to the bookshelf even after
+  /// /Books or kirja_indeksi.json has been cleared and books are re-imported.
+  static ({int page, double scrollRatio, int timestamp}) restoreReadingData(
     String bookPath,
     IndexedBook? vanhaKirja,
     SharedPreferences? prefs,
@@ -1551,18 +1549,18 @@ class IndexedBookScanner {
     int lastReadTimestamp = vanhaKirja?.lastReadTimestamp ?? 0;
 
     if (prefs != null) {
-      final savedPos = ReadingPositionService.haeTallennettuLukukohtaSynkronisesti(
+      final savedPos = ReadingPositionService.getSavedPositionSync(
         bookPath,
         prefs,
       );
       if (savedPos != null) {
-        final bool kaytaPrefseja = vanhaKirja == null ||
+        final bool usePrefs = vanhaKirja == null ||
             savedPos.timestamp > lastReadTimestamp ||
             (lastReadTimestamp == 0 &&
                 (savedPos.timestamp > 0 ||
                     savedPos.pageNumber > 1 ||
                     savedPos.scrollOffsetRatio > 0.0));
-        if (kaytaPrefseja) {
+        if (usePrefs) {
           lastReadPage = savedPos.pageNumber;
           lastReadScrollRatio = savedPos.scrollOffsetRatio;
           lastReadTimestamp = savedPos.timestamp > 0
@@ -1579,45 +1577,45 @@ class IndexedBookScanner {
     );
   }
 
-  static Future<IndexedBook> _skannaaYksittainenKirja(
+  static Future<IndexedBook> _scanSingleBook(
     _BookScanCandidate candidate, {
-    required bool pakotaUudelleenSkannaus,
+    required bool forceRescan,
     SharedPreferences? prefs,
   }) async {
     final String entityPath = candidate.file.path;
-    final String tiedostoNimi = p.basenameWithoutExtension(candidate.displayName);
-    final IndexedBook? vanhaKirja = candidate.vanhaKirja;
-    final File kuvaTiedosto = File(candidate.kuvaPolku);
+    final String fileName = p.basenameWithoutExtension(candidate.displayName);
+    final IndexedBook? existingBook = candidate.existingBook;
+    final File coverFile = File(candidate.coverPath);
 
-    // SAF-tilassa valmistellaan paikallinen välimuistitiedosto lukemista varten
+    // In SAF mode, prepare a local cached file for reading
     final String localReadPath = entityPath.startsWith('content://')
-        ? await BookStorageService.instance.valmisteleLukuTiedosto(
+        ? await BookStorageService.instance.prepareReadableFile(
             entityPath,
             tiedostonimi: candidate.displayName,
-            muokkausaika: candidate.muokkausaika,
+            muokkausaika: candidate.modifiedTime,
           )
         : entityPath;
 
-    final bool sailytaVanhaMeta =
-        (!pakotaUudelleenSkannaus || !candidate.pitaaLukeaMetatiedot) && vanhaKirja != null;
-    String kirjanNimi =
-        (sailytaVanhaMeta && vanhaKirja.title.isNotEmpty)
-            ? vanhaKirja.title
-            : tiedostoNimi;
-    String kirjailija = sailytaVanhaMeta ? vanhaKirja.author : 'Tuntematon';
-    String kustantaja = sailytaVanhaMeta ? vanhaKirja.publisher : 'Tuntematon';
-    String julkaisuaikaTeksti = sailytaVanhaMeta ? vanhaKirja.publishDateText : 'Tuntematon';
-    int julkaisuvuosi = sailytaVanhaMeta ? vanhaKirja.publishYear : 0;
-    List<String> tagit = sailytaVanhaMeta ? List<String>.from(vanhaKirja.tags) : [];
-    String sarja = sailytaVanhaMeta ? vanhaKirja.series : '';
-    String sarjanumero = sailytaVanhaMeta ? vanhaKirja.seriesNumber : '';
-    final int importAika =
-        vanhaKirja?.fileAddedTimestamp != null && vanhaKirja!.fileAddedTimestamp > 0
-            ? vanhaKirja.fileAddedTimestamp
-            : candidate.muokkausaika;
+    final bool keepOldMeta =
+        (!forceRescan || !candidate.shouldReadMetadata) && existingBook != null;
+    String bookTitle =
+        (keepOldMeta && existingBook.title.isNotEmpty)
+            ? existingBook.title
+            : fileName;
+    String author = keepOldMeta ? existingBook.author : 'Tuntematon';
+    String publisher = keepOldMeta ? existingBook.publisher : 'Tuntematon';
+    String publishDateText = keepOldMeta ? existingBook.publishDateText : 'Tuntematon';
+    int publishYear = keepOldMeta ? existingBook.publishYear : 0;
+    List<String> tags = keepOldMeta ? List<String>.from(existingBook.tags) : [];
+    String series = keepOldMeta ? existingBook.series : '';
+    String seriesNumber = keepOldMeta ? existingBook.seriesNumber : '';
+    final int importTime =
+        existingBook?.fileAddedTimestamp != null && existingBook!.fileAddedTimestamp > 0
+            ? existingBook.fileAddedTimestamp
+            : candidate.modifiedTime;
 
     if (candidate.ext == '.pdf') {
-      if (candidate.pitaaPaivittaaKuva) {
+      if (candidate.shouldUpdateCover) {
         try {
           final document = await PdfDocument.openFile(localReadPath);
           try {
@@ -1643,8 +1641,8 @@ class IndexedBookScanner {
                   pageImage.dispose();
                 }
 
-                // Pakataan PDF-kansikuva PNG:ksi taustasäikeessä (ei pääsäikeen ui.Image-lukitusta)
-                final String kohdeKuvaPolku = candidate.kuvaPolku;
+                // Encode PDF cover image to PNG in a background isolate (no main-thread ui.Image lock)
+                final String targetCoverPath = candidate.coverPath;
                 await Isolate.run(() {
                   final image = img.Image.fromBytes(
                     width: w,
@@ -1654,142 +1652,142 @@ class IndexedBookScanner {
                     order: img.ChannelOrder.bgra,
                   );
                   final pngBytes = Uint8List.fromList(img.encodePng(image));
-                  File(kohdeKuvaPolku).writeAsBytesSync(pngBytes);
+                  File(targetCoverPath).writeAsBytesSync(pngBytes);
                 });
-                IndexedBookScanner._existingThumbnailFiles.add(candidate.kuvaNimi);
-                await FileImage(kuvaTiedosto).evict();
+                IndexedBookScanner._existingThumbnailFiles.add(candidate.coverFileName);
+                await FileImage(coverFile).evict();
               }
             }
           } finally {
             await document.dispose();
           }
         } catch (_) {
-          if (kuvaTiedosto.existsSync()) kuvaTiedosto.deleteSync();
-          IndexedBookScanner._existingThumbnailFiles.remove(candidate.kuvaNimi);
+          if (coverFile.existsSync()) coverFile.deleteSync();
+          IndexedBookScanner._existingThumbnailFiles.remove(candidate.coverFileName);
         }
       }
 
-      // Haetaan PDF-metatiedot taustasäikeessä
-      if (candidate.pitaaLukeaMetatiedot) {
-        final meta = await Isolate.run(() => _extractPdfMetadata(File(localReadPath), tiedostoNimi: tiedostoNimi));
+      // Extract PDF metadata in a background isolate
+      if (candidate.shouldReadMetadata) {
+        final meta = await Isolate.run(() => _extractPdfMetadata(File(localReadPath), fileName: fileName));
         if (meta['title'] != null &&
-            (kirjanNimi == tiedostoNimi ||
-                kirjanNimi.isEmpty ||
-                pakotaUudelleenSkannaus)) {
-          kirjanNimi = meta['title'];
+            (bookTitle == fileName ||
+                bookTitle.isEmpty ||
+                forceRescan)) {
+          bookTitle = meta['title'];
         }
         if (meta['author'] != null &&
-            (kirjailija == 'Tuntematon' || pakotaUudelleenSkannaus)) {
-          kirjailija = meta['author'];
+            (author == 'Tuntematon' || forceRescan)) {
+          author = meta['author'];
         }
         if (meta['publisher'] != null &&
-            (kustantaja == 'Tuntematon' || pakotaUudelleenSkannaus)) {
-          kustantaja = meta['publisher'];
+            (publisher == 'Tuntematon' || forceRescan)) {
+          publisher = meta['publisher'];
         }
         if (meta['publishDateText'] != null &&
-            (julkaisuaikaTeksti == 'Tuntematon' || pakotaUudelleenSkannaus)) {
-          julkaisuaikaTeksti = meta['publishDateText'];
+            (publishDateText == 'Tuntematon' || forceRescan)) {
+          publishDateText = meta['publishDateText'];
         }
         if (meta['publishYear'] != null &&
-            (julkaisuvuosi == 0 || pakotaUudelleenSkannaus)) {
-          julkaisuvuosi = meta['publishYear'];
+            (publishYear == 0 || forceRescan)) {
+          publishYear = meta['publishYear'];
         }
-        if (meta['tags'] != null && (tagit.isEmpty || pakotaUudelleenSkannaus)) {
-          tagit = List<String>.from(meta['tags']);
+        if (meta['tags'] != null && (tags.isEmpty || forceRescan)) {
+          tags = List<String>.from(meta['tags']);
         }
       }
     } else if (candidate.ext == '.epub') {
       try {
         final request = _EpubScanRequest(
           filePath: localReadPath,
-          kuvaPolku: candidate.kuvaPolku,
-          pitaaPaivittaaKuva: candidate.pitaaPaivittaaKuva,
-          pitaaLukeaMetatiedot: candidate.pitaaLukeaMetatiedot,
-          tiedostoNimi: tiedostoNimi,
-          nykyinenNimi: kirjanNimi,
-          nykyinenKirjailija: kirjailija,
-          nykyinenKustantaja: kustantaja,
-          nykyinenJulkaisuaika: julkaisuaikaTeksti,
-          nykyinenJulkaisuvuosi: julkaisuvuosi,
-          nykyisetTagit: tagit,
-          nykyinenSarja: sarja,
-          nykyinenSarjanumero: sarjanumero,
-          pakotaUudelleenSkannaus: pakotaUudelleenSkannaus,
+          coverPath: candidate.coverPath,
+          shouldUpdateCover: candidate.shouldUpdateCover,
+          shouldReadMetadata: candidate.shouldReadMetadata,
+          fileName: fileName,
+          currentTitle: bookTitle,
+          currentAuthor: author,
+          currentPublisher: publisher,
+          currentPublishDateText: publishDateText,
+          currentPublishYear: publishYear,
+          currentTags: tags,
+          currentSeries: series,
+          currentSeriesNumber: seriesNumber,
+          forceRescan: forceRescan,
         );
-        final meta = await Isolate.run(() => _skannaaEpubIsolatessa(request));
+        final meta = await Isolate.run(() => _scanEpubInIsolate(request));
         if (meta.coverSaved) {
-          IndexedBookScanner._existingThumbnailFiles.add(candidate.kuvaNimi);
-          if (candidate.pitaaPaivittaaKuva) {
-            await FileImage(kuvaTiedosto).evict();
+          IndexedBookScanner._existingThumbnailFiles.add(candidate.coverFileName);
+          if (candidate.shouldUpdateCover) {
+            await FileImage(coverFile).evict();
           }
         }
-        kirjanNimi = meta.title;
-        kirjailija = meta.author;
-        kustantaja = meta.publisher;
-        julkaisuaikaTeksti = meta.publishDateText;
-        julkaisuvuosi = meta.publishYear;
-        tagit = meta.tags;
-        sarja = meta.series;
-        sarjanumero = meta.seriesNumber;
+        bookTitle = meta.title;
+        author = meta.author;
+        publisher = meta.publisher;
+        publishDateText = meta.publishDateText;
+        publishYear = meta.publishYear;
+        tags = meta.tags;
+        series = meta.series;
+        seriesNumber = meta.seriesNumber;
       } catch (_) {
-        if (candidate.pitaaPaivittaaKuva && kuvaTiedosto.existsSync()) {
-          kuvaTiedosto.deleteSync();
-          IndexedBookScanner._existingThumbnailFiles.remove(candidate.kuvaNimi);
+        if (candidate.shouldUpdateCover && coverFile.existsSync()) {
+          coverFile.deleteSync();
+          IndexedBookScanner._existingThumbnailFiles.remove(candidate.coverFileName);
         }
       }
     }
 
-    kirjanNimi = TextEncodingHelper.korjaaMerkistovirheet(kirjanNimi);
-    kirjailija = TextEncodingHelper.korjaaMerkistovirheet(kirjailija);
-    kustantaja = TextEncodingHelper.korjaaMerkistovirheet(kustantaja);
-    sarja = TextEncodingHelper.korjaaMerkistovirheet(sarja);
-    tagit = tagit
-        .map(TextEncodingHelper.korjaaMerkistovirheet)
+    bookTitle = TextEncodingHelper.fixEncodingErrors(bookTitle);
+    author = TextEncodingHelper.fixEncodingErrors(author);
+    publisher = TextEncodingHelper.fixEncodingErrors(publisher);
+    series = TextEncodingHelper.fixEncodingErrors(series);
+    tags = tags
+        .map(TextEncodingHelper.fixEncodingErrors)
         .where((s) => s.isNotEmpty)
         .toList();
 
-    final bool kuvaOlemassa = await kuvaTiedosto.exists();
-    if (kuvaOlemassa) {
-      IndexedBookScanner._existingThumbnailFiles.add(candidate.kuvaNimi);
+    final bool coverExists = await coverFile.exists();
+    if (coverExists) {
+      IndexedBookScanner._existingThumbnailFiles.add(candidate.coverFileName);
     }
 
-    final lukutiedot = palautaLukutiedot(entityPath, vanhaKirja, prefs);
+    final readingData = restoreReadingData(entityPath, existingBook, prefs);
 
     return IndexedBook(
-      title: kirjanNimi.isNotEmpty ? kirjanNimi : tiedostoNimi,
+      title: bookTitle.isNotEmpty ? bookTitle : fileName,
       path: entityPath,
-      thumbnailPath: kuvaOlemassa ? candidate.kuvaNimi : '',
-      lastReadPage: lukutiedot.page,
-      lastReadScrollRatio: lukutiedot.scrollRatio,
-      lastReadTimestamp: lukutiedot.timestamp,
-      fileModifiedTimestamp: candidate.muokkausaika,
-      fileAddedTimestamp: importAika,
-      author: kirjailija,
-      publisher: kustantaja,
-      publishDateText: julkaisuaikaTeksti,
-      publishYear: julkaisuvuosi,
-      tags: tagit,
-      series: sarja,
-      seriesNumber: sarjanumero,
-      hasCustomMetadata: (vanhaKirja?.hasCustomMetadata ?? false) && !pakotaUudelleenSkannaus,
-      totalPages: vanhaKirja?.totalPages ?? 0,
-      readProgressRatio: vanhaKirja?.readProgressRatio ?? -1.0,
-      isFavorite: vanhaKirja?.isFavorite ?? false,
-      isFinished: vanhaKirja?.isFinished ?? false,
-      collections: vanhaKirja != null ? List<String>.from(vanhaKirja.collections) : const [],
-      description: vanhaKirja?.description ?? '',
-      languages: vanhaKirja != null ? List<String>.from(vanhaKirja.languages) : const [],
-      isbn: vanhaKirja?.isbn ?? '',
-      rating: vanhaKirja?.rating,
-      metadataSource: (vanhaKirja?.hasCustomMetadata == true && !pakotaUudelleenSkannaus)
+      thumbnailPath: coverExists ? candidate.coverFileName : '',
+      lastReadPage: readingData.page,
+      lastReadScrollRatio: readingData.scrollRatio,
+      lastReadTimestamp: readingData.timestamp,
+      fileModifiedTimestamp: candidate.modifiedTime,
+      fileAddedTimestamp: importTime,
+      author: author,
+      publisher: publisher,
+      publishDateText: publishDateText,
+      publishYear: publishYear,
+      tags: tags,
+      series: series,
+      seriesNumber: seriesNumber,
+      hasCustomMetadata: (existingBook?.hasCustomMetadata ?? false) && !forceRescan,
+      totalPages: existingBook?.totalPages ?? 0,
+      readProgressRatio: existingBook?.readProgressRatio ?? -1.0,
+      isFavorite: existingBook?.isFavorite ?? false,
+      isFinished: existingBook?.isFinished ?? false,
+      collections: existingBook != null ? List<String>.from(existingBook.collections) : const [],
+      description: existingBook?.description ?? '',
+      languages: existingBook != null ? List<String>.from(existingBook.languages) : const [],
+      isbn: existingBook?.isbn ?? '',
+      rating: existingBook?.rating,
+      metadataSource: (existingBook?.hasCustomMetadata == true && !forceRescan)
           ? 'custom'
-          : (!candidate.pitaaLukeaMetatiedot && vanhaKirja != null
-              ? vanhaKirja.metadataSource
+          : (!candidate.shouldReadMetadata && existingBook != null
+              ? existingBook.metadataSource
               : 'embedded'),
-      calibreMetadataSha256: (!candidate.pitaaLukeaMetatiedot && vanhaKirja != null)
-          ? vanhaKirja.calibreMetadataSha256
+      calibreMetadataSha256: (!candidate.shouldReadMetadata && existingBook != null)
+          ? existingBook.calibreMetadataSha256
           : '',
-      bookUid: vanhaKirja?.bookUid ?? '',
+      bookUid: existingBook?.bookUid ?? '',
       isPdf: candidate.ext == '.pdf',
     );
   }
@@ -1800,9 +1798,9 @@ class IndexedBookScanner {
     void Function(int current, int total, String bookName, String phase)? onProgress,
   }) async {
     final int myEpoch = ++_scanEpoch;
-    await ScreenWakeHelper.asetaNayttoPaalle(true);
+    await ScreenWakeHelper.setKeepScreenOn(true);
     try {
-      final List<IndexedBook> vanhaIndeksi = await _lueIndeksi();
+      final List<IndexedBook> oldIndex = await _readIndex();
       Directory? dir;
       if (!BookStorageService.instance.isSafMode) {
         dir = Directory(kirjakansioPolku);
@@ -1816,7 +1814,7 @@ class IndexedBookScanner {
           if (await alt.exists()) dir = alt;
         }
         if (!await dir.exists()) {
-          _lahetaScanEvent(const BookScanEvent(
+          _emitScanEvent(const BookScanEvent(
             books: [],
             current: 0,
             total: 0,
@@ -1828,191 +1826,191 @@ class IndexedBookScanner {
         }
       }
 
-      final filesDir = await haeSovelluksenFilesHakemisto();
+      final filesDir = await getAppFilesDirectory();
       final thumbnailsDir = Directory(p.join(filesDir.path, 'thumbnails'));
       if (!await thumbnailsDir.exists()) {
         await thumbnailsDir.create(recursive: true);
       }
-      await _paivitaThumbnailValimuisti(thumbnailsDir.path);
+      await _refreshThumbnailCache(thumbnailsDir.path);
 
-      // Muunnetaan mahdolliset .mobi/.prc-tiedostot ensin EPUBiksi (taustasäikeessä)
-      await _muunnaMobiTiedostotEpubiksiTaustalla(dir);
+      // Convert any .mobi/.prc files to EPUB first (in the background)
+      await _convertMobiFilesToEpubInBackground(dir);
 
       final String thumbsPath = thumbnailsDir.path;
-      final String aktiivinenKansioPolku = dir?.path ?? kirjakansioPolku;
+      final String activeFolderPath = dir?.path ?? kirjakansioPolku;
       final List<_DiscoveredBookFile> discoveredFiles =
-          await _listaaKirjaTiedostotHybridina(aktiivinenKansioPolku, thumbsPath);
+          await _listBookFilesHybrid(activeFolderPath, thumbsPath);
 
-      // Ladataan ensisijainen metatietolähde /Books/calibre_metadata.json (jos olemassa)
+      // Load primary metadata source /Books/calibre_metadata.json (if present)
       final CalibreMetadataCatalog? calibreCatalog =
-          await CalibreMetadataService.lataaKansiosta(aktiivinenKansioPolku);
+          await CalibreMetadataService.loadFromFolder(activeFolderPath);
 
       SharedPreferences? prefs;
       try {
         prefs = await SharedPreferences.getInstance();
       } catch (_) {}
 
-      // Indeksoidaan vanhat kirjat sekä suoran polun että kanonisen tunnisteen mukaan,
-      // jotta siirtymä suoraluvun ja SAF:n välillä säilyttää kaikki metatiedot ja kansikuvat!
-      final Map<String, IndexedBook> vanhatKirjatMap = {};
-      for (final k in vanhaIndeksi) {
-        vanhatKirjatMap[k.path] = k;
-        final canonical = BookStorageService.normalisoiTunniste(k.path);
-        vanhatKirjatMap.putIfAbsent(canonical, () => k);
+      // Index existing books by both direct path and canonical identifier so
+      // switching between direct access and SAF preserves all metadata and covers.
+      final Map<String, IndexedBook> oldBooksMap = {};
+      for (final k in oldIndex) {
+        oldBooksMap[k.path] = k;
+        final canonical = BookStorageService.normalizeIdentifier(k.path);
+        oldBooksMap.putIfAbsent(canonical, () => k);
       }
 
-      // Pohjalista olemassa olevista indeksoiduista kirjoista, jotka löytyvät yhä levyltä
-      final Map<String, IndexedBook> valmiitKirjat = {};
-      final List<_BookScanCandidate> skannattavat = [];
+      // Base map of existing indexed books still present on disk
+      final Map<String, IndexedBook> readyBooks = {};
+      final List<_BookScanCandidate> toScan = [];
 
       for (final fileInfo in discoveredFiles) {
-        final String canonical = BookStorageService.normalisoiTunniste(fileInfo.path);
-        final IndexedBook? vanhaKirja =
-            vanhatKirjatMap[fileInfo.path] ?? vanhatKirjatMap[canonical];
-        final lukutiedot = palautaLukutiedot(fileInfo.path, vanhaKirja, prefs);
+        final String canonical = BookStorageService.normalizeIdentifier(fileInfo.path);
+        final IndexedBook? existingBook =
+            oldBooksMap[fileInfo.path] ?? oldBooksMap[canonical];
+        final readingData = restoreReadingData(fileInfo.path, existingBook, prefs);
 
         final CalibreBookMetadata? calibreMeta =
-            calibreCatalog?.etsiKirjalle(fileInfo.displayName);
-        final bool kayttajaMuokannut =
-            vanhaKirja?.hasCustomMetadata == true && !pakotaUudelleenSkannaus;
-        final bool kaytaCalibrea =
-            calibreMeta != null && calibreMeta.title.isNotEmpty && !kayttajaMuokannut;
+            calibreCatalog?.findForBook(fileInfo.displayName);
+        final bool userEdited =
+            existingBook?.hasCustomMetadata == true && !pakotaUudelleenSkannaus;
+        final bool useCalibre =
+            calibreMeta != null && calibreMeta.title.isNotEmpty && !userEdited;
 
-        final bool pitaaPaivittaaKuva = pakotaUudelleenSkannaus ||
-            vanhaKirja == null ||
-            fileInfo.muokkausaika > vanhaKirja.fileModifiedTimestamp ||
-            (vanhaKirja.thumbnailPath.isNotEmpty && !fileInfo.kuvaOlemassa);
+        final bool shouldUpdateCover = pakotaUudelleenSkannaus ||
+            existingBook == null ||
+            fileInfo.modifiedTime > existingBook.fileModifiedTimestamp ||
+            (existingBook.thumbnailPath.isNotEmpty && !fileInfo.coverExists);
 
-        if (kaytaCalibrea) {
-          // Ensisijainen polku: metatiedot luetaan suoraan /Books/calibre_metadata.json:sta
-          // ilman raskasta EPUB/PDF-sisäisten metatietojen purkamista.
-          final String thumbName = fileInfo.kuvaOlemassa
-              ? fileInfo.kuvaNimi
-              : (vanhaKirja?.thumbnailPath ?? '');
-          final bool calibreMuuttui = pakotaUudelleenSkannaus ||
-              vanhaKirja == null ||
-              vanhaKirja.metadataSource != 'calibre' ||
+        if (useCalibre) {
+          // Primary path: read metadata directly from /Books/calibre_metadata.json
+          // without heavy parsing of embedded EPUB/PDF metadata.
+          final String thumbName = fileInfo.coverExists
+              ? fileInfo.coverFileName
+              : (existingBook?.thumbnailPath ?? '');
+          final bool calibreChanged = pakotaUudelleenSkannaus ||
+              existingBook == null ||
+              existingBook.metadataSource != 'calibre' ||
               calibreMeta.metadataSha256.isEmpty ||
-              vanhaKirja.calibreMetadataSha256 != calibreMeta.metadataSha256 ||
-              vanhaKirja.path != fileInfo.path;
+              existingBook.calibreMetadataSha256 != calibreMeta.metadataSha256 ||
+              existingBook.path != fileInfo.path;
 
-          final IndexedBook calibreKirja = calibreMuuttui
-              ? sovellaCalibreMetatiedot(
+          final IndexedBook calibreBook = calibreChanged
+              ? applyCalibreMetadata(
                   calibreMeta: calibreMeta,
                   path: fileInfo.path,
                   isPdf: fileInfo.ext == '.pdf',
                   thumbnailPath: thumbName,
-                  fileModifiedTimestamp: fileInfo.muokkausaika,
-                  lastReadPage: lukutiedot.page,
-                  lastReadScrollRatio: lukutiedot.scrollRatio,
-                  lastReadTimestamp: lukutiedot.timestamp,
-                  vanhaKirja: vanhaKirja,
+                  fileModifiedTimestamp: fileInfo.modifiedTime,
+                  lastReadPage: readingData.page,
+                  lastReadScrollRatio: readingData.scrollRatio,
+                  lastReadTimestamp: readingData.timestamp,
+                  vanhaKirja: existingBook,
                 )
-              : vanhaKirja;
+              : existingBook;
 
-          if (!calibreMuuttui) {
-            calibreKirja.lastReadPage = lukutiedot.page;
-            calibreKirja.lastReadScrollRatio = lukutiedot.scrollRatio;
-            calibreKirja.lastReadTimestamp = lukutiedot.timestamp;
-            calibreKirja.fileModifiedTimestamp = fileInfo.muokkausaika;
+          if (!calibreChanged) {
+            calibreBook.lastReadPage = readingData.page;
+            calibreBook.lastReadScrollRatio = readingData.scrollRatio;
+            calibreBook.lastReadTimestamp = readingData.timestamp;
+            calibreBook.fileModifiedTimestamp = fileInfo.modifiedTime;
           }
 
-          valmiitKirjat[fileInfo.path] = calibreKirja;
+          readyBooks[fileInfo.path] = calibreBook;
 
-          // Jos vain kansikuva puuttuu tai vaatii päivityksen, skannataan pelkkä kansikuva
-          // (pitaaLukeaMetatiedot: false -> Calibren metatiedot säilyvät koskemattomina)
-          if (pitaaPaivittaaKuva) {
-            skannattavat.add(_BookScanCandidate(
+          // If only the cover image is missing or needs updating, scan only the cover
+          // (shouldReadMetadata: false -> Calibre metadata remains untouched)
+          if (shouldUpdateCover) {
+            toScan.add(_BookScanCandidate(
               file: File(fileInfo.path),
               displayName: fileInfo.displayName,
               ext: fileInfo.ext,
-              kuvaNimi: fileInfo.kuvaNimi,
-              kuvaPolku: fileInfo.kuvaPolku,
-              muokkausaika: fileInfo.muokkausaika,
-              vanhaKirja: calibreKirja,
-              pitaaPaivittaaKuva: true,
-              pitaaLukeaMetatiedot: false,
+              coverFileName: fileInfo.coverFileName,
+              coverPath: fileInfo.coverPath,
+              modifiedTime: fileInfo.modifiedTime,
+              existingBook: calibreBook,
+              shouldUpdateCover: true,
+              shouldReadMetadata: false,
             ));
           }
           continue;
         }
 
-        // Varapolku (fallback): calibre_metadata.json puuttuu tai kirjaa ei löydy siitä ->
-        // käytetään vanhaa tapaa eli kirjan sisäisten metatietojen lukua.
-        final bool pitaaLukeaMetatiedot = (pakotaUudelleenSkannaus ||
-                vanhaKirja == null ||
-                fileInfo.muokkausaika > vanhaKirja.fileModifiedTimestamp) &&
-            !kayttajaMuokannut;
+        // Fallback path: calibre_metadata.json is missing or does not contain this book ->
+        // read embedded metadata from the book file.
+        final bool shouldReadMetadata = (pakotaUudelleenSkannaus ||
+                existingBook == null ||
+                fileInfo.modifiedTime > existingBook.fileModifiedTimestamp) &&
+            !userEdited;
 
-        if (vanhaKirja != null) {
-          if (vanhaKirja.path == fileInfo.path) {
-            vanhaKirja.lastReadPage = lukutiedot.page;
-            vanhaKirja.lastReadScrollRatio = lukutiedot.scrollRatio;
-            vanhaKirja.lastReadTimestamp = lukutiedot.timestamp;
-            valmiitKirjat[fileInfo.path] = vanhaKirja;
+        if (existingBook != null) {
+          if (existingBook.path == fileInfo.path) {
+            existingBook.lastReadPage = readingData.page;
+            existingBook.lastReadScrollRatio = readingData.scrollRatio;
+            existingBook.lastReadTimestamp = readingData.timestamp;
+            readyBooks[fileInfo.path] = existingBook;
           } else {
-            // Sijainti muuttui suoraluvun ja SAF:n välillä -> päivitetään polku säilyttäen tiedot
-            valmiitKirjat[fileInfo.path] = IndexedBook(
-              title: vanhaKirja.title,
+            // Location changed between direct access and SAF -> update path while preserving data
+            readyBooks[fileInfo.path] = IndexedBook(
+              title: existingBook.title,
               path: fileInfo.path,
-              isPdf: vanhaKirja.isPdf,
-              thumbnailPath: fileInfo.kuvaOlemassa ? fileInfo.kuvaNimi : vanhaKirja.thumbnailPath,
-              lastReadPage: lukutiedot.page,
-              lastReadScrollRatio: lukutiedot.scrollRatio,
-              lastReadTimestamp: lukutiedot.timestamp,
-              fileModifiedTimestamp: fileInfo.muokkausaika,
-              fileAddedTimestamp: vanhaKirja.fileAddedTimestamp,
-              author: vanhaKirja.author,
-              publisher: vanhaKirja.publisher,
-              publishDateText: vanhaKirja.publishDateText,
-              publishYear: vanhaKirja.publishYear,
-              tags: List<String>.from(vanhaKirja.tags),
-              series: vanhaKirja.series,
-              seriesNumber: vanhaKirja.seriesNumber,
-              hasCustomMetadata: vanhaKirja.hasCustomMetadata,
-              totalPages: vanhaKirja.totalPages,
-              readProgressRatio: vanhaKirja.readProgressRatio,
-              isFavorite: vanhaKirja.isFavorite,
-              isFinished: vanhaKirja.isFinished,
-              collections: List<String>.from(vanhaKirja.collections),
-              description: vanhaKirja.description,
-              languages: List<String>.from(vanhaKirja.languages),
-              isbn: vanhaKirja.isbn,
-              rating: vanhaKirja.rating,
-              metadataSource: vanhaKirja.metadataSource,
-              calibreMetadataSha256: vanhaKirja.calibreMetadataSha256,
-              bookUid: vanhaKirja.bookUid,
+              isPdf: existingBook.isPdf,
+              thumbnailPath: fileInfo.coverExists ? fileInfo.coverFileName : existingBook.thumbnailPath,
+              lastReadPage: readingData.page,
+              lastReadScrollRatio: readingData.scrollRatio,
+              lastReadTimestamp: readingData.timestamp,
+              fileModifiedTimestamp: fileInfo.modifiedTime,
+              fileAddedTimestamp: existingBook.fileAddedTimestamp,
+              author: existingBook.author,
+              publisher: existingBook.publisher,
+              publishDateText: existingBook.publishDateText,
+              publishYear: existingBook.publishYear,
+              tags: List<String>.from(existingBook.tags),
+              series: existingBook.series,
+              seriesNumber: existingBook.seriesNumber,
+              hasCustomMetadata: existingBook.hasCustomMetadata,
+              totalPages: existingBook.totalPages,
+              readProgressRatio: existingBook.readProgressRatio,
+              isFavorite: existingBook.isFavorite,
+              isFinished: existingBook.isFinished,
+              collections: List<String>.from(existingBook.collections),
+              description: existingBook.description,
+              languages: List<String>.from(existingBook.languages),
+              isbn: existingBook.isbn,
+              rating: existingBook.rating,
+              metadataSource: existingBook.metadataSource,
+              calibreMetadataSha256: existingBook.calibreMetadataSha256,
+              bookUid: existingBook.bookUid,
             );
           }
         }
 
-        if (pitaaPaivittaaKuva || pitaaLukeaMetatiedot) {
-          skannattavat.add(_BookScanCandidate(
+        if (shouldUpdateCover || shouldReadMetadata) {
+          toScan.add(_BookScanCandidate(
             file: File(fileInfo.path),
             displayName: fileInfo.displayName,
             ext: fileInfo.ext,
-            kuvaNimi: fileInfo.kuvaNimi,
-            kuvaPolku: fileInfo.kuvaPolku,
-            muokkausaika: fileInfo.muokkausaika,
-            vanhaKirja: vanhaKirja,
-            pitaaPaivittaaKuva: pitaaPaivittaaKuva,
-            pitaaLukeaMetatiedot: pitaaLukeaMetatiedot,
+            coverFileName: fileInfo.coverFileName,
+            coverPath: fileInfo.coverPath,
+            modifiedTime: fileInfo.modifiedTime,
+            existingBook: existingBook,
+            shouldUpdateCover: shouldUpdateCover,
+            shouldReadMetadata: shouldReadMetadata,
           ));
         }
       }
 
-      if (skannattavat.isEmpty) {
-        if (_scanEpoch != myEpoch) return await _lueIndeksi();
-        final lopullinenLista = _jarjestaKirjat(valmiitKirjat.values);
-        await _tallennaIndeksi(lopullinenLista, filesDir: filesDir);
+      if (toScan.isEmpty) {
+        if (_scanEpoch != myEpoch) return await _readIndex();
+        final finalList = _sortBooks(readyBooks.values);
+        await _saveIndex(finalList, filesDir: filesDir);
         try {
           await prefs?.setInt(
             _prefCalibreMetadataMtime,
             calibreCatalog?.sourceModifiedTimestamp ?? 0,
           );
         } catch (_) {}
-        _lahetaScanEvent(BookScanEvent(
-          books: List.unmodifiable(lopullinenLista),
+        _emitScanEvent(BookScanEvent(
+          books: List.unmodifiable(finalList),
           current: 0,
           total: 0,
           currentBookName: '',
@@ -2021,13 +2019,13 @@ class IndexedBookScanner {
               : 'Kirjahylly ajan tasalla',
           isScanning: false,
         ));
-        return lopullinenLista;
+        return finalList;
       }
 
-      if (_scanEpoch != myEpoch) return await _lueIndeksi();
-      final int totalToScan = skannattavat.length;
-      _lahetaScanEvent(BookScanEvent(
-        books: List.unmodifiable(_jarjestaKirjat(valmiitKirjat.values)),
+      if (_scanEpoch != myEpoch) return await _readIndex();
+      final int totalToScan = toScan.length;
+      _emitScanEvent(BookScanEvent(
+        books: List.unmodifiable(_sortBooks(readyBooks.values)),
         current: 0,
         total: totalToScan,
         currentBookName: '',
@@ -2036,97 +2034,97 @@ class IndexedBookScanner {
       ));
 
       for (int i = 0; i < totalToScan; i++) {
-        if (_scanEpoch != myEpoch) return await _lueIndeksi();
-        final candidate = skannattavat[i];
-        final String tiedostoNimi = p.basenameWithoutExtension(candidate.displayName);
+        if (_scanEpoch != myEpoch) return await _readIndex();
+        final candidate = toScan[i];
+        final String fileName = p.basenameWithoutExtension(candidate.displayName);
 
-        _lahetaScanEvent(BookScanEvent(
-          books: List.unmodifiable(_jarjestaKirjat(valmiitKirjat.values)),
+        _emitScanEvent(BookScanEvent(
+          books: List.unmodifiable(_sortBooks(readyBooks.values)),
           current: i + 1,
           total: totalToScan,
-          currentBookName: tiedostoNimi,
+          currentBookName: fileName,
           statusText: 'Luetaan metatietoja (${i + 1} / $totalToScan)...',
           isScanning: true,
         ));
         onProgress?.call(
           i + 1,
           totalToScan,
-          tiedostoNimi,
+          fileName,
           'Käsitellään kirjaa ${i + 1} / $totalToScan...',
         );
 
-        // Pieni vuoronvaihtotauko pitää Androidin UI-säikeen täysin responsiivisena
+        // Short yield keeps the Android UI thread responsive
         await Future.delayed(const Duration(milliseconds: 25));
 
-        IndexedBook skannattuKirja;
+        IndexedBook scannedBook;
         try {
-          skannattuKirja = await _skannaaYksittainenKirja(
+          scannedBook = await _scanSingleBook(
             candidate,
-            pakotaUudelleenSkannaus: pakotaUudelleenSkannaus,
+            forceRescan: pakotaUudelleenSkannaus,
             prefs: prefs,
           ).timeout(const Duration(seconds: 12));
         } catch (e) {
-          debugPrint('Kirjan skannaus epäonnistui (${candidate.file.path}): $e');
-          final IndexedBook? vanha = candidate.vanhaKirja;
-          final lukutiedot = palautaLukutiedot(candidate.file.path, vanha, prefs);
-          skannattuKirja = IndexedBook(
-            title: vanha?.title.isNotEmpty == true ? vanha!.title : tiedostoNimi,
+          debugPrint('Book scan failed (${candidate.file.path}): $e');
+          final IndexedBook? old = candidate.existingBook;
+          final readingData = restoreReadingData(candidate.file.path, old, prefs);
+          scannedBook = IndexedBook(
+            title: old?.title.isNotEmpty == true ? old!.title : fileName,
             path: candidate.file.path,
             thumbnailPath:
-                File(candidate.kuvaPolku).existsSync() ? candidate.kuvaNimi : '',
-            lastReadPage: lukutiedot.page,
-            lastReadScrollRatio: lukutiedot.scrollRatio,
-            lastReadTimestamp: lukutiedot.timestamp,
-            fileModifiedTimestamp: candidate.muokkausaika,
-            fileAddedTimestamp: vanha?.fileAddedTimestamp ?? candidate.muokkausaika,
-            author: vanha?.author ?? 'Tuntematon',
-            publisher: vanha?.publisher ?? 'Tuntematon',
-            publishDateText: vanha?.publishDateText ?? 'Tuntematon',
-            publishYear: vanha?.publishYear ?? 0,
-            tags: vanha?.tags ?? const [],
-            series: vanha?.series ?? '',
-            seriesNumber: vanha?.seriesNumber ?? '',
-            hasCustomMetadata: vanha?.hasCustomMetadata ?? false,
-            totalPages: vanha?.totalPages ?? 0,
-            readProgressRatio: vanha?.readProgressRatio ?? -1.0,
-            isFavorite: vanha?.isFavorite ?? false,
-            isFinished: vanha?.isFinished ?? false,
-            collections: vanha != null ? List<String>.from(vanha.collections) : const [],
-            description: vanha?.description ?? '',
-            languages: vanha != null ? List<String>.from(vanha.languages) : const [],
-            isbn: vanha?.isbn ?? '',
-            rating: vanha?.rating,
-            metadataSource: vanha?.metadataSource ?? 'embedded',
-            calibreMetadataSha256: vanha?.calibreMetadataSha256 ?? '',
-            bookUid: vanha?.bookUid ?? '',
+                File(candidate.coverPath).existsSync() ? candidate.coverFileName : '',
+            lastReadPage: readingData.page,
+            lastReadScrollRatio: readingData.scrollRatio,
+            lastReadTimestamp: readingData.timestamp,
+            fileModifiedTimestamp: candidate.modifiedTime,
+            fileAddedTimestamp: old?.fileAddedTimestamp ?? candidate.modifiedTime,
+            author: old?.author ?? 'Tuntematon',
+            publisher: old?.publisher ?? 'Tuntematon',
+            publishDateText: old?.publishDateText ?? 'Tuntematon',
+            publishYear: old?.publishYear ?? 0,
+            tags: old?.tags ?? const [],
+            series: old?.series ?? '',
+            seriesNumber: old?.seriesNumber ?? '',
+            hasCustomMetadata: old?.hasCustomMetadata ?? false,
+            totalPages: old?.totalPages ?? 0,
+            readProgressRatio: old?.readProgressRatio ?? -1.0,
+            isFavorite: old?.isFavorite ?? false,
+            isFinished: old?.isFinished ?? false,
+            collections: old != null ? List<String>.from(old.collections) : const [],
+            description: old?.description ?? '',
+            languages: old != null ? List<String>.from(old.languages) : const [],
+            isbn: old?.isbn ?? '',
+            rating: old?.rating,
+            metadataSource: old?.metadataSource ?? 'embedded',
+            calibreMetadataSha256: old?.calibreMetadataSha256 ?? '',
+            bookUid: old?.bookUid ?? '',
             isPdf: candidate.ext == '.pdf',
           );
         }
 
-        if (_scanEpoch != myEpoch) return await _lueIndeksi();
-        valmiitKirjat[candidate.file.path] = skannattuKirja;
-        final paivitettyLista = _jarjestaKirjat(valmiitKirjat.values);
+        if (_scanEpoch != myEpoch) return await _readIndex();
+        readyBooks[candidate.file.path] = scannedBook;
+        final updatedList = _sortBooks(readyBooks.values);
 
-        // Tallennetaan levyindeksi harvennettuna (joka 5. kirja + lopuksi)
+        // Save the disk index periodically (every 5th book + at the end)
         if ((i + 1) % 5 == 0) {
-          await _tallennaIndeksi(paivitettyLista, filesDir: filesDir);
+          await _saveIndex(updatedList, filesDir: filesDir);
         }
 
-        // Lähetetään heti reaaliaikainen tapahtuma kirjahyllyyn
-        _lahetaScanEvent(BookScanEvent(
-          books: List.unmodifiable(paivitettyLista),
-          latestScannedBook: skannattuKirja,
+        // Emit a real-time event to the bookshelf immediately
+        _emitScanEvent(BookScanEvent(
+          books: List.unmodifiable(updatedList),
+          latestScannedBook: scannedBook,
           current: i + 1,
           total: totalToScan,
-          currentBookName: skannattuKirja.title,
-          statusText: 'Skannattu (${i + 1} / $totalToScan): ${skannattuKirja.title}',
+          currentBookName: scannedBook.title,
+          statusText: 'Skannattu (${i + 1} / $totalToScan): ${scannedBook.title}',
           isScanning: true,
         ));
       }
 
-      if (_scanEpoch != myEpoch) return await _lueIndeksi();
-      final lopullinenLista = _jarjestaKirjat(valmiitKirjat.values);
-      await _tallennaIndeksi(lopullinenLista, filesDir: filesDir);
+      if (_scanEpoch != myEpoch) return await _readIndex();
+      final finalList = _sortBooks(readyBooks.values);
+      await _saveIndex(finalList, filesDir: filesDir);
       try {
         await prefs?.setInt(
           _prefCalibreMetadataMtime,
@@ -2134,8 +2132,8 @@ class IndexedBookScanner {
         );
       } catch (_) {}
 
-      _lahetaScanEvent(BookScanEvent(
-        books: List.unmodifiable(lopullinenLista),
+      _emitScanEvent(BookScanEvent(
+        books: List.unmodifiable(finalList),
         current: totalToScan,
         total: totalToScan,
         currentBookName: '',
@@ -2143,9 +2141,9 @@ class IndexedBookScanner {
         isScanning: false,
       ));
 
-      return lopullinenLista;
+      return finalList;
     } finally {
-      await ScreenWakeHelper.asetaNayttoPaalle(false);
+      await ScreenWakeHelper.setKeepScreenOn(false);
     }
   }
 }

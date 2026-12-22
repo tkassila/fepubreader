@@ -5,7 +5,7 @@ class VoiceService {
   static final stt.SpeechToText _speech = stt.SpeechToText();
   static bool _isInitialized = false;
 
-  /// Alustaa puheentunnistuspalvelun
+  /// Initializes the speech recognition service
   static Future<bool> init() async {
     if (_isInitialized) return true;
     try {
@@ -21,8 +21,8 @@ class VoiceService {
 
   static stt.SpeechToText get speech => _speech;
 
-  /// Muuntaa kielikoodin (esim. 'fi', 'en') sopivaksi SpeechToText-localeId:ksi
-  static String haeLocaleId(String langCode) {
+  /// Converts a language code (e.g. 'fi', 'en') to a suitable SpeechToText localeId
+  static String getLocaleId(String langCode) {
     switch (langCode.toLowerCase()) {
       case 'fi':
         return 'fi_FI';
@@ -55,8 +55,8 @@ class VoiceService {
     }
   }
 
-  /// Avaa ääniohjausdialogin, kuuntelee puhetta ja palauttaa tunnistetun tekstin
-  static Future<String?> kuuntelePuhetta(
+  /// Opens the voice input dialog, listens for speech, and returns the recognized text
+  static Future<String?> listenForSpeech(
     BuildContext context, {
     String langCode = 'fi',
     String otsikko = 'Ääniohjaus',
@@ -103,8 +103,8 @@ class VoiceListeningSheet extends StatefulWidget {
 
 class _VoiceListeningSheetState extends State<VoiceListeningSheet>
     with SingleTickerProviderStateMixin {
-  String _tunnistettuTeksti = '';
-  bool _kuuntelee = false;
+  String _recognizedText = '';
+  bool _isListening = false;
   late AnimationController _animController;
 
   @override
@@ -115,7 +115,7 @@ class _VoiceListeningSheetState extends State<VoiceListeningSheet>
       duration: const Duration(milliseconds: 1000),
     )..repeat(reverse: true);
 
-    _aloitaKuuntelu();
+    _startListening();
   }
 
   @override
@@ -125,20 +125,20 @@ class _VoiceListeningSheetState extends State<VoiceListeningSheet>
     super.dispose();
   }
 
-  Future<void> _aloitaKuuntelu() async {
+  Future<void> _startListening() async {
     setState(() {
-      _kuuntelee = true;
-      _tunnistettuTeksti = '';
+      _isListening = true;
+      _recognizedText = '';
     });
 
-    final targetLocale = VoiceService.haeLocaleId(widget.langCode);
+    final targetLocale = VoiceService.getLocaleId(widget.langCode);
 
     try {
       await VoiceService.speech.listen(
         onResult: (result) {
           if (mounted) {
             setState(() {
-              _tunnistettuTeksti = result.recognizedWords;
+              _recognizedText = result.recognizedWords;
             });
           }
         },
@@ -150,15 +150,15 @@ class _VoiceListeningSheetState extends State<VoiceListeningSheet>
     } catch (_) {
       if (mounted) {
         setState(() {
-          _kuuntelee = false;
+          _isListening = false;
         });
       }
     }
   }
 
-  void _lopetaKuunteluJaPalauta() {
+  void _stopListeningAndReturn() {
     VoiceService.speech.stop();
-    Navigator.pop(context, _tunnistettuTeksti.trim());
+    Navigator.pop(context, _recognizedText.trim());
   }
 
   @override
@@ -228,11 +228,11 @@ class _VoiceListeningSheetState extends State<VoiceListeningSheet>
           ),
           const SizedBox(height: 16),
           Text(
-            _kuuntelee ? 'Kuunnellaan puhetta...' : 'Kuuntelu päättynyt',
+            _isListening ? 'Kuunnellaan puhetta...' : 'Kuuntelu päättynyt',
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,
-              color: _kuuntelee ? Colors.redAccent : Colors.grey,
+              color: _isListening ? Colors.redAccent : Colors.grey,
             ),
           ),
           const SizedBox(height: 12),
@@ -246,11 +246,11 @@ class _VoiceListeningSheetState extends State<VoiceListeningSheet>
               border: Border.all(color: Colors.grey.shade300),
             ),
             child: Text(
-              _tunnistettuTeksti.isNotEmpty ? _tunnistettuTeksti : widget.vihje,
+              _recognizedText.isNotEmpty ? _recognizedText : widget.vihje,
               style: TextStyle(
                 fontSize: 15,
-                color: _tunnistettuTeksti.isNotEmpty ? Colors.black87 : Colors.grey,
-                fontStyle: _tunnistettuTeksti.isNotEmpty ? FontStyle.normal : FontStyle.italic,
+                color: _recognizedText.isNotEmpty ? Colors.black87 : Colors.grey,
+                fontStyle: _recognizedText.isNotEmpty ? FontStyle.normal : FontStyle.italic,
               ),
             ),
           ),
@@ -275,7 +275,7 @@ class _VoiceListeningSheetState extends State<VoiceListeningSheet>
                     backgroundColor: Colors.blueAccent,
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: _tunnistettuTeksti.isNotEmpty ? _lopetaKuunteluJaPalauta : null,
+                  onPressed: _recognizedText.isNotEmpty ? _stopListeningAndReturn : null,
                 ),
               ),
             ],

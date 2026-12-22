@@ -3,7 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/indexed_book_scanner.dart';
 import 'book_storage_service.dart';
 
-/// Kirjan metatietokenttä, johon hakuehto kohdistuu.
+/// Book metadata field targeted by a search criterion.
 enum BookMetaField {
   title('title', 'Nimike (Title)'),
   author('author', 'Kirjailija (Author)'),
@@ -34,7 +34,7 @@ enum BookMetaField {
   }
 }
 
-/// Yksi hakukontrollin hakuehto (hakuteksti + valittu metatietokenttä).
+/// A single search criterion (query text + selected metadata field).
 class BookSearchCriterion {
   final BookMetaField field;
   final String query;
@@ -67,22 +67,22 @@ class BookSearchCriterion {
   }
 }
 
-/// Palvelu kirjahyllyn moniehdolliseen metatietohakuun, istunnon hakutulosten
-/// muistamiseen sekä hakuehtojen (mutta ei tulosten) tallentamiseen levylle.
+/// Service for multi-criteria bookshelf metadata search, remembering session
+/// search results, and persisting search criteria (but not results) to disk.
 class BookSearchService {
   static const String _prefsKey = 'book_search_criteria_v1';
 
-  // Istuntokohtainen välimuisti (RAM): muistaa edellisen haun ja tulokset
-  // kirjan lukemisen yli, kunnes uusi haku suoritetaan.
+  // Per-session cache (RAM): remembers the previous search and results
+  // across book reading until a new search is performed.
   static List<BookSearchCriterion>? _sessionCriteria;
   static bool _sessionCaseSensitive = false;
   static List<String>? _sessionResultPaths;
 
-  /// Kertoo onko käynnissä olevassa istunnossa muistettu haku ja tulokset.
+  /// Returns whether a remembered search and results exist in the current session.
   static bool get hasSessionSearch =>
       _sessionCriteria != null && _sessionResultPaths != null;
 
-  /// Palauttaa järkevän oletusmetatietokentän uudelle lisättävälle hakuehdolle.
+  /// Returns a sensible default metadata field for a newly added criterion.
   static BookMetaField oletusKenttaIndeksille(int index) {
     const order = [
       BookMetaField.title,
@@ -96,8 +96,8 @@ class BookSearchService {
     return order[index % order.length];
   }
 
-  /// Tarkistaa löytyykö [hakusana] osa-arvona kohteesta [kohdeTeksti].
-  static bool tasmaaOsaArvo(String kohdeTeksti, String hakusana, bool caseSensitive) {
+  /// Checks whether [hakusana] is found as a substring in [kohdeTeksti].
+  static bool matchesSubstring(String kohdeTeksti, String hakusana, bool caseSensitive) {
     if (hakusana.isEmpty) return true;
     if (kohdeTeksti.isEmpty) return false;
 
@@ -109,7 +109,7 @@ class BookSearchService {
     final hakuLower = hakusana.toLowerCase();
     if (kohdeLower.contains(hakuLower)) return true;
 
-    String normalisoi(String s) => s
+    String normalize(String s) => s
         .replaceAll('ä', 'a')
         .replaceAll('å', 'a')
         .replaceAll('ö', 'o')
@@ -117,12 +117,12 @@ class BookSearchService {
         .replaceAll('è', 'e')
         .replaceAll('ü', 'u');
 
-    return normalisoi(kohdeLower).contains(normalisoi(hakuLower));
+    return normalize(kohdeLower).contains(normalize(hakuLower));
   }
 
-  /// Palauttaa kirjan arvot valitun [BookMetaField]-metatiedon perusteella.
-  static List<String> haeKentanArvot(IndexedBook k, BookMetaField field) {
-    final String tiedostoNimi = BookStorageService.puraTiedostonimi(k.path);
+  /// Returns a book's values for the selected [BookMetaField] metadata field.
+  static List<String> getFieldValues(IndexedBook k, BookMetaField field) {
+    final String tiedostoNimi = BookStorageService.extractFileName(k.path);
     final String muoto = k.isPdf ? 'PDF' : 'EPUB';
 
     switch (field) {
@@ -183,8 +183,8 @@ class BookSearchService {
     }
   }
 
-  /// Tarkistaa täsmääkö yksittäinen kirja yhteen hakuehtoon.
-  static bool kirjaTasmaaEhtoon(
+  /// Checks whether a single book matches one search criterion.
+  static bool bookMatchesCriterion(
     IndexedBook kirja,
     BookSearchCriterion ehto, {
     bool caseSensitive = false,
@@ -196,15 +196,15 @@ class BookSearchService {
         .toList();
     if (hakusanat.isEmpty) return true;
 
-    final kentat = haeKentanArvot(kirja, ehto.field);
+    final kentat = getFieldValues(kirja, ehto.field);
     return hakusanat.every((termi) {
-      return kentat.any((kentta) => tasmaaOsaArvo(kentta, termi, caseSensitive));
+      return kentat.any((kentta) => matchesSubstring(kentta, termi, caseSensitive));
     });
   }
 
-  /// Suodattaa kaikki kirjat kumulatiivisesti (AND): jokainen hakukontrolli
-  /// rajaa edellisten kontrollien hakutulosta edelleen.
-  static List<IndexedBook> suodataKirjat(
+  /// Filters all books cumulatively (AND): each criterion further narrows
+  /// the results of the previous criteria.
+  static List<IndexedBook> filterBooks(
     List<IndexedBook> kirjat,
     List<BookSearchCriterion> ehdot, {
     bool caseSensitive = false,
@@ -213,15 +213,15 @@ class BookSearchService {
     for (final ehto in ehdot) {
       if (ehto.query.trim().isEmpty) continue;
       tulos = tulos
-          .where((k) => kirjaTasmaaEhtoon(k, ehto, caseSensitive: caseSensitive))
+          .where((k) => bookMatchesCriterion(k, ehto, caseSensitive: caseSensitive))
           .toList();
     }
     tulos.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
     return tulos;
   }
 
-  /// Tallentaa suoritetun haun ehdot ja tulokset istunnon muistiin (RAM).
-  static void tallennaIstuntoon({
+  /// Saves the executed search criteria and results into session memory (RAM).
+  static void saveToSession({
     required List<BookSearchCriterion> ehdot,
     required bool caseSensitive,
     required List<IndexedBook> tulokset,
@@ -233,26 +233,26 @@ class BookSearchService {
     _sessionResultPaths = tulokset.map((k) => k.path).toList();
   }
 
-  /// Palauttaa istunnossa muistetun haun ja tulokset yhdistettynä ajantasaisiin
-  /// kirjaolioihin (esim. päivittynyt lukukohta kirjan lukemisen jälkeen).
+  /// Restores the remembered session search and results mapped to up-to-date
+  /// book objects (e.g., updated reading position after reading a book).
   static ({
     List<BookSearchCriterion> ehdot,
     bool caseSensitive,
     List<IndexedBook> tulokset,
-  })? haeIstunnosta(List<IndexedBook> nykyisetKirjat) {
+  })? loadFromSession(List<IndexedBook> nykyisetKirjat) {
     if (!hasSessionSearch) return null;
 
     final Map<String, IndexedBook> polkuKartta = {
       for (final k in nykyisetKirjat) k.path: k,
     };
     final Map<String, IndexedBook> kanoninenKartta = {
-      for (final k in nykyisetKirjat) BookStorageService.normalisoiTunniste(k.path): k,
+      for (final k in nykyisetKirjat) BookStorageService.normalizeIdentifier(k.path): k,
     };
 
     final List<IndexedBook> palautetutTulokset = [];
     for (final polku in _sessionResultPaths!) {
       final kirja = polkuKartta[polku] ??
-          kanoninenKartta[BookStorageService.normalisoiTunniste(polku)];
+          kanoninenKartta[BookStorageService.normalizeIdentifier(polku)];
       if (kirja != null) {
         palautetutTulokset.add(kirja);
       }
@@ -267,16 +267,16 @@ class BookSearchService {
     );
   }
 
-  /// Nollaa istunnon muistetun haun (esim. testejä tai täyttä tyhjennystä varten).
-  static void nollaaIstunto() {
+  /// Clears the remembered session search (e.g., for tests or full reset).
+  static void clearSession() {
     _sessionCriteria = null;
     _sessionCaseSensitive = false;
     _sessionResultPaths = null;
   }
 
-  /// Tallentaa hakusivun ehdot (ei tuloksia) levylle SharedPreferencesiin,
-  /// jotta vanhemmankin haun voi suorittaa uudelleen sovelluksen uudelleenkäynnistyksen jälkeen.
-  static Future<void> tallennaHakuehdotLevylle({
+  /// Saves the search criteria (not results) to SharedPreferences on disk so
+  /// an earlier search can be re-run after restarting the app.
+  static Future<void> saveCriteriaToDisk({
     required List<BookSearchCriterion> ehdot,
     required bool caseSensitive,
   }) async {
@@ -290,7 +290,7 @@ class BookSearchService {
     } catch (_) {}
   }
 
-  /// Lataa aiemmin tallennetut hakuehdot (ilman tuloksia) levyltä.
+  /// Loads previously saved search criteria (without results) from disk.
   static Future<({List<BookSearchCriterion> ehdot, bool caseSensitive})?>
       lataaHakuehdotLevylta() async {
     try {

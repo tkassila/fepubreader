@@ -2,40 +2,40 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Estää Android-laitteen näytön sammumisen (FLAG_KEEP_SCREEN_ON)
-/// raskaiden taustatehtävien (kuten metatietojen skannaus tai tuonti) ajaksi.
+/// Prevents the Android device screen from turning off (FLAG_KEEP_SCREEN_ON)
+/// during heavy background tasks (such as metadata scanning or importing).
 class ScreenWakeHelper {
   ScreenWakeHelper._();
 
   static const MethodChannel _channel =
       MethodChannel('com.metait.fepubreader/screen');
 
-  static int _aktiivisetLukot = 0;
+  static int _activeLocks = 0;
 
-  /// Lisää tai poistaa näytön päälläpitopyynnön.
-  /// Näyttö pidetään päällä niin kauan kuin vähintään yksi tehtävä on aktiivisena.
-  static Future<void> asetaNayttoPaalle(bool paalla) async {
+  /// Adds or removes a keep-screen-on request.
+  /// The screen stays on as long as at least one task is active.
+  static Future<void> setKeepScreenOn(bool paalla) async {
     if (!Platform.isAndroid) return;
 
     if (paalla) {
-      _aktiivisetLukot++;
-      if (_aktiivisetLukot > 1) return;
+      _activeLocks++;
+      if (_activeLocks > 1) return;
     } else {
-      if (_aktiivisetLukot <= 0) {
-        _aktiivisetLukot = 0;
+      if (_activeLocks <= 0) {
+        _activeLocks = 0;
         return;
       }
-      _aktiivisetLukot--;
-      if (_aktiivisetLukot > 0) return;
+      _activeLocks--;
+      if (_activeLocks > 0) return;
     }
 
     try {
       await _channel.invokeMethod<void>(
         'setKeepScreenOn',
-        {'keepOn': _aktiivisetLukot > 0},
+        {'keepOn': _activeLocks > 0},
       );
     } catch (e) {
-      debugPrint('Näytön päälläpidon asetus epäonnistui: $e');
+      debugPrint('Failed to set keep screen on: $e');
     }
   }
 }

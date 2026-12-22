@@ -57,7 +57,7 @@ public class MainActivity extends FlutterFragmentActivity {
                 Boolean saveBack = call.argument("saveBackToPdf");
                 boolean save = saveBack != null && saveBack;
                 if (filePath == null || filePath.isEmpty()) {
-                  result.error("INVALID_PATH", "Tiedostopolku puuttuu", null);
+                  result.error("INVALID_PATH", "File path is missing", null);
                   return;
                 }
                 new Thread(() -> {
@@ -247,7 +247,7 @@ public class MainActivity extends FlutterFragmentActivity {
         }
       }
       if (ttsWakeLock != null && !ttsWakeLock.isHeld()) {
-        // Enintään 4 tuntia kerrallaan turvarajana
+        // Limit to at most 4 hours at a time as a safety bound
         ttsWakeLock.acquire(4L * 60L * 60L * 1000L);
       }
     } catch (Exception ignored) {
@@ -266,8 +266,8 @@ public class MainActivity extends FlutterFragmentActivity {
   private boolean tryStartFirstAvailableIntent(Intent... intents) {
     for (Intent intent : intents) {
       try {
-        // Käynnistetään saman Activity-pinon päälle ilman FLAG_ACTIVITY_NEW_TASK-lippua,
-        // jotta puhelimen Takaisin-painike palauttaa käyttäjän suoraan takaisin kirjan lukijaan.
+        // Launch on top of the same Activity stack without FLAG_ACTIVITY_NEW_TASK
+        // so that the system Back button returns the user directly to the book reader.
         startActivity(intent);
         return true;
       } catch (ActivityNotFoundException | SecurityException ignored) {

@@ -24,18 +24,18 @@ void main() {
       final hist1 = JumpHistoryManager(maxEntries: 10);
       final hist2 = JumpHistoryManager(maxEntries: 10);
 
-      for (int sivu = 1; sivu <= 12; sivu++) {
-        hist1.lisaaLahtokohta(pageNumber: sivu, reason: 'Linkki');
+      for (int page = 1; page <= 12; page++) {
+        hist1.addOrigin(pageNumber: page, reason: 'Linkki');
       }
-      // Peräkkäinen sama sivu ei monistu
-      hist1.lisaaLahtokohta(pageNumber: 12, reason: 'Linkki');
+      // Consecutive same page is not duplicated
+      hist1.addOrigin(pageNumber: 12, reason: 'Linkki');
 
       expect(hist1.length, equals(10));
       expect(hist1.entries.first.pageNumber, equals(12));
       expect(hist1.entries.last.pageNumber, equals(3));
 
-      // Toisen näkymän historia on täysin erillinen
-      hist2.lisaaLahtokohta(pageNumber: 99, reason: 'Indeksi');
+      // The other pane's history is completely separate
+      hist2.addOrigin(pageNumber: 99, reason: 'Indeksi');
       expect(hist2.length, equals(1));
       expect(hist2.entries.first.pageNumber, equals(99));
       expect(hist1.entries.first.pageNumber, equals(12));
@@ -44,12 +44,12 @@ void main() {
 
   group('ReaderSettingsService (Yötila, Sepia, riviväli ja fontti)', () {
     test('tallentaa ja palauttaa lukuasetukset', () async {
-      const uusi = ReaderAppearanceSettings(
+      const updated = ReaderAppearanceSettings(
         themeMode: ReaderThemeMode.dark,
         lineHeight: 1.8,
         fontFamily: ReaderFontFamily.serif,
       );
-      await ReaderSettingsService.paivitaAsetukset(uusi);
+      await ReaderSettingsService.updateSettings(updated);
 
       expect(ReaderSettingsService.notifier.value.themeMode, equals(ReaderThemeMode.dark));
       expect(ReaderSettingsService.notifier.value.lineHeight, closeTo(1.8, 0.001));
@@ -60,7 +60,7 @@ void main() {
   group('BookmarkService (Yliviivaukset, muistiinpanot ja Markdown-vienti)', () {
     test('tallentaa korostusvärin + muistiinpanon ja muodostaa Markdown-viennin', () async {
       const bookPath = '/storage/emulated/0/Books/notes_test.epub';
-      await BookmarkService.lisaaKirjanmerkki(
+      await BookmarkService.addBookmark(
         bookPath: bookPath,
         title: 'Tärkeä määritelmä',
         pageNumber: 14,
@@ -69,15 +69,15 @@ void main() {
         colorHex: '#86EFAC',
       );
 
-      final merkit = await BookmarkService.haeKirjanmerkit(bookPath);
-      expect(merkit.length, equals(1));
-      expect(merkit.first.isHighlight, isTrue);
-      expect(merkit.first.colorHex, equals('#86EFAC'));
-      expect(merkit.first.note, equals('Kertaa tenttiä varten!'));
+      final bookmarks = await BookmarkService.haeKirjanmerkit(bookPath);
+      expect(bookmarks.length, equals(1));
+      expect(bookmarks.first.isHighlight, isTrue);
+      expect(bookmarks.first.colorHex, equals('#86EFAC'));
+      expect(bookmarks.first.note, equals('Kertaa tenttiä varten!'));
 
-      final md = BookmarkService.muodostaMarkdownVienti(
+      final md = BookmarkService.formatMarkdownExport(
         kirjanOtsikko: 'Tietorakenteet',
-        merkit: merkit,
+        merkit: bookmarks,
       );
       expect(md, contains('# Tietorakenteet'));
       expect(md, contains('Sivu 14: Tärkeä määritelmä (Yliviivaus)'));
@@ -88,34 +88,34 @@ void main() {
 
   group('BookTtsService (Lue tästä -offset & Uniajastin)', () {
     test('etsiValitunTekstinOffset löytää lähimmän esiintymän vierityssuhteen perusteella', () {
-      const teksti =
+      const text =
           'Kissa istui puussa. Koirat haukkuivat pihalla. '
           'Myöhemmin kissa istui puussa uudelleen ilta-auringossa.';
-      final eka = BookTtsService.etsiValitunTekstinOffset(
-        teksti,
+      final first = BookTtsService.findSelectedTextOffset(
+        text,
         'kissa istui puussa',
         vihjeRatio: 0.05,
       );
-      final toka = BookTtsService.etsiValitunTekstinOffset(
-        teksti,
+      final second = BookTtsService.findSelectedTextOffset(
+        text,
         'kissa istui puussa',
         vihjeRatio: 0.85,
       );
-      expect(eka, equals(0));
-      expect(toka, greaterThan(40));
+      expect(first, equals(0));
+      expect(second, greaterThan(40));
     });
 
     test('uniajastin asettaa, muotoilee ja peruuttaa tilan oikein', () {
       final tts = BookTtsService();
-      tts.asetaUniajastin(const Duration(minutes: 15));
+      tts.setSleepTimer(const Duration(minutes: 15));
       expect(tts.sleepTimerRemainingNotifier.value, equals(const Duration(minutes: 15)));
-      expect(BookTtsService.muotoileUniajastin(const Duration(minutes: 14, seconds: 5)), equals('14:05'));
+      expect(BookTtsService.formatSleepTimer(const Duration(minutes: 14, seconds: 5)), equals('14:05'));
 
-      tts.asetaUniajastinLuvunLoppuun(true);
+      tts.setSleepAtEndOfChapter(true);
       expect(tts.sleepTimerRemainingNotifier.value, isNull);
       expect(tts.sleepAtEndOfChapterNotifier.value, isTrue);
 
-      tts.peruutaUniajastin();
+      tts.cancelSleepTimer();
       expect(tts.sleepTimerRemainingNotifier.value, isNull);
       expect(tts.sleepAtEndOfChapterNotifier.value, isFalse);
       tts.dispose();
@@ -124,7 +124,7 @@ void main() {
 
   group('BookBackupService ja IndexedBook kokoelmat/edistyminen', () {
     test('IndexedBook laskee lukuedistymisen ja säilyttää suosikit ja kokoelmat JSONissa', () {
-      final kirja = IndexedBook(
+      final book = IndexedBook(
         title: 'Dart Opas',
         path: '/storage/emulated/0/Books/dart.pdf',
         isPdf: true,
@@ -139,40 +139,40 @@ void main() {
         collections: ['Tekniikka', 'Ohjelmointi'],
       );
 
-      expect(kirja.progressRatio, closeTo(0.42, 0.001));
-      expect(kirja.isInProgress, isTrue);
+      expect(book.progressRatio, closeTo(0.42, 0.001));
+      expect(book.isInProgress, isTrue);
 
-      final kopio = IndexedBook.fromJson(kirja.toJson());
-      expect(kopio.totalPages, equals(100));
-      expect(kopio.readProgressRatio, closeTo(0.42, 0.001));
-      expect(kopio.isFavorite, isTrue);
-      expect(kopio.collections, equals(['Tekniikka', 'Ohjelmointi']));
+      final copy = IndexedBook.fromJson(book.toJson());
+      expect(copy.totalPages, equals(100));
+      expect(copy.readProgressRatio, closeTo(0.42, 0.001));
+      expect(copy.isFavorite, isTrue);
+      expect(copy.collections, equals(['Tekniikka', 'Ohjelmointi']));
     });
 
     test('laskeKumulatiivinenLukuedistyminen summaa kappale kerrallaan kirjan alusta lukukohtaan', () {
-      // Kansi 10 sanaa, Esipuhe 90 sanaa, Luku 1: 400 sanaa, Luku 2: 500 sanaa (yht. 1000 sanaa)
-      final sanamaarat = [10, 90, 400, 500];
+      // Cover 10 words, Preface 90 words, Chapter 1: 400 words, Chapter 2: 500 words (total 1000 words)
+      final wordCounts = [10, 90, 400, 500];
 
-      // Luvun 3 (Luku 1, sivu=3) puolivälissä: 10 + 90 + (400 * 0.5) = 300 / 1000 = 30%
-      final tulos = BookNavigationHelper.laskeKumulatiivinenLukuedistyminen(
-        kappaleSanamaarat: sanamaarat,
+      // Halfway through chapter 3 (Chapter 1, page=3): 10 + 90 + (400 * 0.5) = 300 / 1000 = 30%
+      final result = BookNavigationHelper.computeCumulativeReadingProgress(
+        kappaleSanamaarat: wordCounts,
         nykyinenSivu: 3,
         nykyinenSivuSuhde: 0.5,
       );
-      expect(tulos.totalWords, equals(1000));
-      expect(tulos.readWords, equals(300));
-      expect(tulos.progressRatio, closeTo(0.30, 0.001));
-      expect(tulos.remainingMinutes, equals(4)); // 700 / 220 -> ceil = 4 min
-      expect(tulos.currentChapterRemainingMinutes, equals(1)); // 200 / 220 -> ceil = 1 min
+      expect(result.totalWords, equals(1000));
+      expect(result.readWords, equals(300));
+      expect(result.progressRatio, closeTo(0.30, 0.001));
+      expect(result.remainingMinutes, equals(4)); // 700 / 220 -> ceil = 4 min
+      expect(result.currentChapterRemainingMinutes, equals(1)); // 200 / 220 -> ceil = 1 min
 
-      // Luvun 2 (Esipuhe) alussa: vain kansi 10 / 1000 = 1% (eikä 2/4 = 50%!)
-      final alku = BookNavigationHelper.laskeKumulatiivinenLukuedistyminen(
-        kappaleSanamaarat: sanamaarat,
+      // At the start of chapter 2 (Preface): only cover 10 / 1000 = 1% (not 2/4 = 50%!)
+      final start = BookNavigationHelper.computeCumulativeReadingProgress(
+        kappaleSanamaarat: wordCounts,
         nykyinenSivu: 2,
         nykyinenSivuSuhde: 0.0,
       );
-      expect(alku.readWords, equals(10));
-      expect(alku.progressRatio, closeTo(0.01, 0.001));
+      expect(start.readWords, equals(10));
+      expect(start.progressRatio, closeTo(0.01, 0.001));
     });
 
     test('luoVarmuuskopioJson ja palautaVarmuuskopioJson siirtävät asetukset ja kirjanmerkit', () async {
@@ -180,14 +180,14 @@ void main() {
       await prefs.setInt('read_pos_abc', 42);
       await prefs.setStringList('user_book_collections_v1', ['Tekniikka', 'Romaanit']);
 
-      final jsonStr = await BookBackupService.luoVarmuuskopioJson(kirjat: []);
+      final jsonStr = await BookBackupService.createBackupJson(kirjat: []);
       final parsed = jsonDecode(jsonStr) as Map<String, dynamic>;
       expect(parsed['app'], equals('fepubreader'));
       expect((parsed['preferences'] as Map)['read_pos_abc'], equals(42));
 
-      // Tyhjennetään prefs ja palautetaan varmuuskopio
+      // Clear prefs and restore backup
       SharedPreferences.setMockInitialValues({});
-      final res = await BookBackupService.palautaVarmuuskopioJson(
+      final res = await BookBackupService.restoreBackupJson(
         jsonStr,
         paivitaIndeksi: false,
       );
@@ -204,8 +204,8 @@ void main() {
 
   group('Suurennetun rivin TTS-vaakakeskitys ja 2 näkymän itsenäinen TTS', () {
     test('laskeSuurennettuTtsKeskitys keskittää puhutun sanan vaakasuunnassa kun rivi on näyttöä leveämpi', () {
-      // Sivu 0..600, rivi 500 leveä, mutta suurennettu näkyvä alue vain 240 leveä
-      final keskella = BookNavigationHelper.laskeSuurennettuTtsKeskitys(
+      // Page 0..600, line width 500, but zoomed visible area is only 240 wide
+      final centered = BookNavigationHelper.computeZoomedTtsCentering(
         wordCenterX: 350,
         wordCenterY: 200,
         currentCenterX: 150,
@@ -215,12 +215,12 @@ void main() {
         pageRight: 600,
         lineWidth: 500,
       );
-      expect(keskella.shouldMove, isTrue);
-      expect(keskella.targetX, closeTo(350, 0.01));
-      expect(keskella.targetY, closeTo(200, 0.01));
+      expect(centered.shouldMove, isTrue);
+      expect(centered.targetX, closeTo(350, 0.01));
+      expect(centered.targetY, closeTo(200, 0.01));
 
-      // Oikeassa reunassa oleva sana rajataan sivun reunaan (600 - 120 = 480)
-      final oikeaReuna = BookNavigationHelper.laskeSuurennettuTtsKeskitys(
+      // Word near the right edge is clamped to the page edge (600 - 120 = 480)
+      final rightEdge = BookNavigationHelper.computeZoomedTtsCentering(
         wordCenterX: 560,
         wordCenterY: 200,
         currentCenterX: 300,
@@ -230,11 +230,11 @@ void main() {
         pageRight: 600,
         lineWidth: 500,
       );
-      expect(oikeaReuna.shouldMove, isTrue);
-      expect(oikeaReuna.targetX, closeTo(480, 0.01));
+      expect(rightEdge.shouldMove, isTrue);
+      expect(rightEdge.targetX, closeTo(480, 0.01));
 
-      // Ei suurennettu (näkyvä leveys 650 >= sivu 600) -> X ei siirry
-      final normaali = BookNavigationHelper.laskeSuurennettuTtsKeskitys(
+      // Not zoomed (visible width 650 >= page 600) -> X does not move
+      final normal = BookNavigationHelper.computeZoomedTtsCentering(
         wordCenterX: 520,
         wordCenterY: 200,
         currentCenterX: 300,
@@ -244,15 +244,15 @@ void main() {
         pageRight: 600,
         lineWidth: 500,
       );
-      expect(normaali.shouldMove, isFalse);
-      expect(normaali.targetX, closeTo(300, 0.01));
+      expect(normal.shouldMove, isFalse);
+      expect(normal.targetX, closeTo(300, 0.01));
     });
 
     test('etsiTtsSanaOsuma suosii kokonaisia sanoja, etenee lukujärjestyksessä ja säilyy vakaana zoomatessa', () {
       const text = 'The window in the hall is open in the morning.';
 
-      // "in" ei saa osua sanan "window" sisään, vaan kokonaiseen sanaan "in"
-      final firstIn = BookNavigationHelper.etsiTtsSanaOsuma(
+      // "in" must not match inside "window", only the whole word "in"
+      final firstIn = BookNavigationHelper.findTtsWordMatch(
         haystack: text,
         rawWord: 'in',
         progressRatio: 0.25,
@@ -260,8 +260,8 @@ void main() {
       expect(firstIn, isNotNull);
       expect(firstIn!.start, equals(text.indexOf(' in ') + 1));
 
-      // Uudelleenpiirto (esim. zoomaus samalla sanalla) pitää maalauksen täsmälleen samassa kohdassa
-      final sameInOnZoom = BookNavigationHelper.etsiTtsSanaOsuma(
+      // Redraw (e.g. zooming on the same word) keeps the highlight at the exact same spot
+      final sameInOnZoom = BookNavigationHelper.findTtsWordMatch(
         haystack: text,
         rawWord: 'in',
         progressRatio: 0.25,
@@ -269,9 +269,9 @@ void main() {
       );
       expect(sameInOnZoom?.start, equals(firstIn.start));
 
-      // Seuraava "in" (myöhemmin lauseessa) etenee eteenpäin eikä palaa ensimmäiseen
+      // Next "in" (later in the sentence) advances forward instead of returning to the first one
       final hallIdx = text.indexOf('hall');
-      final secondIn = BookNavigationHelper.etsiTtsSanaOsuma(
+      final secondIn = BookNavigationHelper.findTtsWordMatch(
         haystack: text,
         rawWord: 'in',
         progressRatio: 0.68,
@@ -280,8 +280,8 @@ void main() {
       expect(secondIn, isNotNull);
       expect(secondIn!.start, equals(text.lastIndexOf(' in ') + 1));
 
-      // Taaksepäin hyppy sliderilla palauttaa alkuosan sanan
-      final backToFirstThe = BookNavigationHelper.etsiTtsSanaOsuma(
+      // Jumping backward with the slider returns the earlier word
+      final backToFirstThe = BookNavigationHelper.findTtsWordMatch(
         haystack: text,
         rawWord: 'The',
         progressRatio: 0.0,
@@ -295,7 +295,7 @@ void main() {
       final tts1 = BookTtsService(storageKeySuffix: '');
       final tts2 = BookTtsService(storageKeySuffix: 'view2');
 
-      tts1.asetaPalautettuTila(
+      tts1.applyRestoredState(
         bookPath: bookPath,
         pageNumber: 3,
         teksti: 'Ensimmäinen näkymä lukee kolmatta lukua.',
@@ -303,7 +303,7 @@ void main() {
         word: 'näkymä',
         wasPaused: true,
       );
-      tts2.asetaPalautettuTila(
+      tts2.applyRestoredState(
         bookPath: bookPath,
         pageNumber: 15,
         teksti: 'Toinen näkymä lukee viidettätoista lukua.',
@@ -312,14 +312,14 @@ void main() {
         wasPaused: true,
       );
 
-      final f1 = tts1.tallennaTila();
-      final f2 = tts2.tallennaTila();
+      final f1 = tts1.saveState();
+      final f2 = tts2.saveState();
       tts1.dispose();
       tts2.dispose();
       await Future.wait([f1, f2]);
 
-      final s1 = await BookTtsService.haeTallennettuTila(bookPath);
-      final s2 = await BookTtsService.haeTallennettuTila(bookPath, suffix: 'view2');
+      final s1 = await BookTtsService.loadSavedState(bookPath);
+      final s2 = await BookTtsService.loadSavedState(bookPath, suffix: 'view2');
 
       expect(s1, isNotNull);
       expect(s2, isNotNull);
@@ -342,7 +342,7 @@ void main() {
           ((totalCols - 1) * TocPageThumbnailStrip.columnSpacing);
       final double maxScroll = contentWidth - viewportWidth;
 
-      // Sivu 10 kuuluu sarakkeeseen 4 -> sen keskikohta osuu viewportin keskelle
+      // Page 10 belongs to column 4 -> its center lands at the center of the viewport
       final double offset10 = TocPageThumbnailStrip.laskeKeskitysOffset(
         targetPage: 10,
         totalPages: totalPages,
@@ -353,7 +353,7 @@ void main() {
       expect(offset10, greaterThan(0.0));
       expect(offset10, lessThan(maxScroll));
 
-      final int keskiSivu = TocPageThumbnailStrip.laskeKeskisivuOffsetista(
+      final int centerPage = TocPageThumbnailStrip.laskeKeskisivuOffsetista(
         scrollOffset: offset10,
         maxScrollExtent: maxScroll,
         viewportWidth: viewportWidth,
@@ -361,9 +361,9 @@ void main() {
         totalPages: totalPages,
         preferredPageInColumn: 10,
       );
-      expect(keskiSivu, equals(10));
+      expect(centerPage, equals(10));
 
-      // Sivu 1 rajautuu alkuun (0.0) ja viimeinen sivu loppuun (maxScroll)
+      // Page 1 clamps to the start (0.0) and the last page to the end (maxScroll)
       expect(
         TocPageThumbnailStrip.laskeKeskitysOffset(
           targetPage: 1,
@@ -385,7 +385,7 @@ void main() {
         closeTo(maxScroll, 0.01),
       );
 
-      // HTML-esikatselun siivous poistaa tyylit, skriptit ja tagit
+      // HTML preview cleanup removes styles, scripts, and tags
       final preview = TocPageThumbnailStrip.tiivistaHtmlEsikatseluksi(
         '<head><style>p{color:red}</style></head><body><h1>Luku 1</h1><p>Hei&nbsp;maailma!</p><script>x()</script></body>',
       );
@@ -398,7 +398,7 @@ void main() {
     testWidgets('näyttää 2 rivissä 6 sivulayoutia, keskittää nykyisen sivun, slider vierittää ja vasta klikkaus vaihtaa sivua', (
       WidgetTester tester,
     ) async {
-      final List<int> valitutSivut = [];
+      final List<int> selectedPages = [];
 
       await tester.pumpWidget(
         MaterialApp(
@@ -410,7 +410,7 @@ void main() {
                   totalPages: 24,
                   currentPage: 10,
                   accentColor: Colors.green,
-                  onPageSelected: valitutSivut.add,
+                  onPageSelected: selectedPages.add,
                   pagePreviewBuilder: (context, pageNumber, isCurrent) => Center(
                     child: Text('Esikatselu $pageNumber'),
                   ),
@@ -427,25 +427,25 @@ void main() {
       expect(gridFinder, findsOneWidget);
       expect(sliderFinder, findsOneWidget);
 
-      // Nykyinen sivu 10 on näkyvissä ja keskimmäisessä sarakkeessa (2 riviä × 3 saraketta)
+      // Current page 10 is visible and in the middle column (2 rows × 3 columns)
       final page10Finder = find.byKey(const ValueKey<String>('toc_thumb_page_10'));
       expect(page10Finder, findsOneWidget);
       final gridRect = tester.getRect(gridFinder);
       final page10Rect = tester.getRect(page10Finder);
       expect((page10Rect.center.dx - gridRect.center.dx).abs(), lessThan(8.0));
 
-      // Ylälaidan sliderin vetäminen oikealle vierittää vain sivulayoutia, EI vaihda kirjan sivua
+      // Dragging the top slider right only scrolls the thumbnail strip, does NOT change the book page
       final sliderRect = tester.getRect(sliderFinder);
       await tester.dragFrom(sliderRect.center, Offset(sliderRect.width * 0.35, 0));
       await tester.pumpAndSettle();
-      expect(valitutSivut, isEmpty);
+      expect(selectedPages, isEmpty);
 
-      // Listan vaakavieritys sormella päivittää slideria, EI vaihda kirjan sivua
+      // Horizontal touch scrolling of the list updates the slider, does NOT change the book page
       await tester.drag(gridFinder, const Offset(220, 0));
       await tester.pumpAndSettle();
-      expect(valitutSivut, isEmpty);
+      expect(selectedPages, isEmpty);
 
-      // Vasta klikkaus pienennettyyn sivulayoutiin kutsuu onPageSelected-takaisinkutsua
+      // Only tapping a page thumbnail invokes the onPageSelected callback
       final visibleTile = find.byWidgetPredicate(
         (w) => w.key is ValueKey<String> && (w.key as ValueKey<String>).value.startsWith('toc_thumb_page_'),
       );
@@ -455,7 +455,7 @@ void main() {
       await tester.tap(visibleTile.first);
       await tester.pumpAndSettle();
 
-      expect(valitutSivut, equals([expectedPage]));
+      expect(selectedPages, equals([expectedPage]));
     });
   });
 
@@ -477,18 +477,18 @@ void main() {
       expect(init.canShiftLeft, isTrue);
       expect(init.canShiftRight, isTrue);
 
-      // Siirretään 1 sana vasemmalle (<<) -> "Ensimmäinen"
+      // Shift 1 word left (<<) -> "Ensimmäinen"
       final shiftedLeft = selector.shiftSelectionLeft();
       expect(shiftedLeft!.selectedText, equals('Ensimmäinen'));
       expect(shiftedLeft.levelText, equals('1 sana'));
       expect(shiftedLeft.canShiftLeft, isFalse);
 
-      // Siirretään 1 sana oikealle (>>) -> "lause"
+      // Shift 1 word right (>>) -> "lause"
       final shiftedRight = selector.shiftSelectionRight();
       expect(shiftedRight!.selectedText, equals('lause'));
       expect(shiftedRight.levelText, equals('1 sana'));
 
-      // Laajennetaan (+ Laajenna / >) -> pysyy sanayksikössä: 2 sanaa -> 3 sanaa -> 4 sanaa -> 5 sanaa
+      // Expand (+ Laajenna / >) -> stays in word unit: 2 words -> 3 words -> 4 words -> 5 words
       final exp1 = selector.expandSelection();
       expect(exp1!.selectedText, equals('lause alkaa'));
       expect(exp1.levelText, equals('2 sanaa'));
@@ -504,31 +504,31 @@ void main() {
       final exp4 = selector.expandSelection();
       expect(exp4!.levelText, equals('5 sanaa'));
 
-      // Supistetaan (< / Vähennä) -> 4 sanaa
+      // Shrink (< / Vähennä) -> 4 words
       final shrunkWord = selector.shrinkSelection();
       expect(shrunkWord!.levelText, equals('4 sanaa'));
 
-      // Vaihdetaan yksiköksi 'lause' -> 1 lause
+      // Switch unit to 'lause' (sentence) -> 1 sentence
       final asSentence = selector.setSelectionUnit(SelectionUnit.sentence);
       expect(asSentence!.unit, equals(SelectionUnit.sentence));
       expect(asSentence.levelText, equals('1 lause'));
       expect(asSentence.selectedText, contains('Ensimmäinen lause alkaa tästä hienosti nyt.'));
 
-      // Siirretään 1 lause oikealle (>>) -> toinen lause
+      // Shift 1 sentence right (>>) -> second sentence
       final nextSentence = selector.shiftSelectionRight();
       expect(nextSentence!.levelText, equals('1 lause'));
       expect(nextSentence.selectedText, contains('Toinen lause jatkaa'));
 
-      // Lisätään lauseiden määrää (>) -> 2 lausetta
+      // Increase sentence count (>) -> 2 sentences
       final twoSentences = selector.expandSelection();
       expect(twoSentences!.levelText, equals('2 lausetta'));
 
-      // Vaihdetaan yksiköksi 'kappale' -> 1 kappale
+      // Switch unit to 'kappale' (paragraph) -> 1 paragraph
       final asParagraph = selector.setSelectionUnit(SelectionUnit.paragraph);
       expect(asParagraph!.unit, equals(SelectionUnit.paragraph));
       expect(asParagraph.levelText, equals('1 kappale'));
 
-      // Monirivinen lause ja otsikon kappaleet:
+      // Multi-line sentence and heading section:
       const multiLinePdfText =
           '1. Introduction\n\n'
           'First sentence starts here\nand continues across a line break.\n'
@@ -554,21 +554,21 @@ void main() {
       final mlThird = ml.shiftSelectionRight();
       expect(mlThird!.selectedText, equals('2. Methods'));
 
-      // Vaihdetaan yksiköksi 'otsikon kappaleet'
+      // Switch unit to 'otsikon kappaleet' (heading section)
       final mlHeading = ml.setSelectionUnit(SelectionUnit.headingSection);
       expect(mlHeading!.unit, equals(SelectionUnit.headingSection));
       expect(mlHeading.levelText, equals('1 otsikon kappaleet'));
       expect(mlHeading.selectedText, contains('2. Methods'));
       expect(mlHeading.selectedText, contains('New paragraph starts with 3.14 decimal.'));
 
-      // Siirretään otsikon kappaleet vasemmalle (<<) -> ensimmäinen otsikko + sen kappaleet
+      // Shift heading section left (<<) -> first heading + its paragraphs
       final prevHeading = ml.shiftSelectionLeft();
       expect(prevHeading!.selectedText, contains('1. Introduction'));
       expect(prevHeading.selectedText, contains('Second sentence begins on'));
     });
 
     testWidgets('SelectionControlPanel näyttää suurennetut << < [yksikkö] > >> ja yksikkövalikon', (tester) async {
-      await AppLocaleService.asetaKieli('fi');
+      await AppLocaleService.setLanguage('fi');
       int shiftLeftCount = 0;
       int shrinkCount = 0;
       int expandCount = 0;
@@ -628,7 +628,7 @@ void main() {
       expect(expandCount, equals(2));
       expect(shiftRightCount, equals(1));
 
-      // Avataan yksikkövalikko keskeltä ja valitaan 'otsikon kappaleet'
+      // Open the unit menu from the center and select 'otsikon kappaleet'
       await tester.tap(find.text('1 sana'));
       await tester.pumpAndSettle();
       expect(find.text('sana'), findsOneWidget);
@@ -671,7 +671,7 @@ void main() {
       };
 
       for (final code in AppLocaleService.supportedLanguages) {
-        await AppLocaleService.asetaKieli(code);
+        await AppLocaleService.setLanguage(code);
         expect(AppLocaleService.selectedCode, equals(code));
         expect(AppLocaleService.lang, equals(code));
         expect(AppLocaleService.localeNotifier.value, equals(Locale(code)));
@@ -681,12 +681,12 @@ void main() {
         expect(AppLocaleService.t('helpSec5Body'), isNotEmpty);
       }
 
-      await AppLocaleService.asetaKieli('de');
-      await AppLocaleService.alusta();
+      await AppLocaleService.setLanguage('de');
+      await AppLocaleService.initialize();
       expect(AppLocaleService.selectedCode, equals('de'));
       expect(AppLocaleService.lang, equals('de'));
 
-      await AppLocaleService.asetaKieli('auto');
+      await AppLocaleService.setLanguage('auto');
       expect(AppLocaleService.selectedCode, equals('auto'));
     });
   });

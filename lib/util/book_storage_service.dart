@@ -8,31 +8,31 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'permission_helper.dart';
 
-/// Aktiivinen tallennustapa kirjakansiolle.
+/// Active storage mode for the book folder.
 enum BookStorageMode {
-  /// Suora tiedostojärjestelmän luku ja kirjoitus (Android <= 10, Desktop tai MANAGE_EXTERNAL_STORAGE).
+  /// Direct filesystem read and write (Android <= 10, Desktop, or MANAGE_EXTERNAL_STORAGE).
   direct,
 
-  /// Android Storage Access Framework (ACTION_OPEN_DOCUMENT_TREE, Android 11+ / Google Play -yhteensopiva).
+  /// Android Storage Access Framework (ACTION_OPEN_DOCUMENT_TREE, Android 11+ / Google Play compatible).
   saf,
 }
 
-/// Yhtenäinen kuvaus kirjatiedostosta riippumatta siitä, luetaanko se
-/// suoraan levyltä vai SAF:n (content://) kautta.
+/// Unified description of a book file regardless of whether it is read
+/// directly from disk or through SAF (content://).
 class StoredBookFile {
-  /// Tiedoston osoite: suoraluvussa tiedostopolku, SAF:ssa content://-URI.
+  /// File address: filesystem path for direct access, content:// URI for SAF.
   final String location;
 
-  /// Tiedoston nimi päätteineen (esim. "Kirja.epub").
+  /// File name including extension (e.g. "Kirja.epub").
   final String name;
 
-  /// Suhteellinen polku kirjakansion juuresta (esim. "Scifi/Kirja.epub").
+  /// Relative path from the root of the book folder (e.g. "Scifi/Kirja.epub").
   final String relativePath;
 
-  /// Viimeisin muokkausaika millisekunteina epochista.
+  /// Last modified timestamp in milliseconds since epoch.
   final int lastModified;
 
-  /// Tiedoston koko tavuina.
+  /// File size in bytes.
   final int size;
 
   const StoredBookFile({
@@ -50,18 +50,18 @@ class StoredBookFile {
   String get nameWithoutExtension => p.basenameWithoutExtension(name);
 }
 
-/// Hybridimallinen tallennuspalvelu kirjoille (SAF + suoraluku).
+/// Hybrid storage service for books (SAF + direct access).
 ///
-/// Toimintaperiaate:
-/// - Desktop / Android <= 10 (API <= 29): käyttää suoraa hakemistolukua (`/Books`).
+/// Behavior:
+/// - Desktop / Android <= 10 (API <= 29): uses direct directory access (`/Books`).
 /// - Android 11+ (API >= 30):
-///   - Jos käyttäjä on valinnut SAF-kansion ja lupa on voimassa -> käyttää SAF:ia.
-///   - Jos MANAGE_EXTERNAL_STORAGE on myönnetty eikä SAF-kansiota ole valittu -> käyttää suoralukua.
-///   - Käyttäjä voi vaihtaa SAF-kansion ja suoraluvun välillä asetuksista.
+///   - If the user has selected a SAF folder and permission is valid -> uses SAF.
+///   - If MANAGE_EXTERNAL_STORAGE is granted and no SAF folder is selected -> uses direct access.
+///   - The user can switch between the SAF folder and direct access in settings.
 ///
-/// Suunniteltu täysin uudelleenkäytettäväksi myös toisessa Flutter-sovelluksessa,
-/// joka kirjoittaa kirjoja `/Books`-hakemistoon (atomiset `.part` -> rename -kirjoitukset
-/// ja duplikaattien esto ilman Androidin automaattisia `(1)`-päätteitä).
+/// Designed to be fully reusable in another Flutter app that writes books to
+/// `/Books` (atomic `.part` -> rename writes and duplicate prevention without
+/// Android's automatic `(1)` suffixes).
 class BookStorageService {
   BookStorageService._();
   static final BookStorageService instance = BookStorageService._();
@@ -87,20 +87,20 @@ class BookStorageService {
   int get androidSdkInt => _androidSdkInt;
   bool get isInitialized => _initialized;
 
-  /// Onko laite Android 11+ (API 30+), jossa SAF on suositeltu ensisijainen malli.
+  /// Whether the device runs Android 11+ (API 30+), where SAF is the recommended default.
   bool get isAndroid11OrNewer => Platform.isAndroid && _androidSdkInt >= 30;
 
-  /// Käyttäjäystävällinen kuvaus aktiivisesta kirjakansiosta UI:hin.
+  /// User-friendly description of the active book folder for the UI.
   String get activeLocationLabel {
     if (isSafMode && _safTreeUri != null) {
-      final decoded = _puraSafKansionNimi(_safTreeUri!);
+      final decoded = _decodeSafFolderName(_safTreeUri!);
       return 'SAF: $decoded';
     }
     return _directDirectoryPath;
   }
 
-  /// Alustaa hybriditallennuspalvelun sovelluksen käynnistyksessä.
-  Future<BookStorageMode> alusta(String oletusSuoraPolku) async {
+  /// Initializes the hybrid storage service on app startup.
+  Future<BookStorageMode> initialize(String oletusSuoraPolku) async {
     _directDirectoryPath = oletusSuoraPolku;
 
     if (!Platform.isAndroid) {
@@ -115,27 +115,27 @@ class BookStorageService {
       _androidSdkInt = 0;
     }
 
-    String? tallennettuUri;
-    String tallennettuTila = 'auto';
+    String? savedUri;
+    String savedMode = 'auto';
     try {
       final prefs = await SharedPreferences.getInstance();
-      tallennettuUri = prefs.getString(_prefSafTreeUri);
-      tallennettuTila = prefs.getString(_prefMode) ?? 'auto';
+      savedUri = prefs.getString(_prefSafTreeUri);
+      savedMode = prefs.getString(_prefMode) ?? 'auto';
     } catch (_) {}
 
-    // Android <= 10 käyttää suoralukua, ellei käyttäjä nimenomaan valinnut SAF:ia
-    if (_androidSdkInt > 0 && _androidSdkInt < 30 && tallennettuTila != 'saf') {
+    // Android <= 10 uses direct access unless the user explicitly selected SAF
+    if (_androidSdkInt > 0 && _androidSdkInt < 30 && savedMode != 'saf') {
       _activeMode = BookStorageMode.direct;
       _initialized = true;
       return _activeMode;
     }
 
-    // Tarkistetaan tallennetun SAF-luvan voimassaolo
-    if (tallennettuUri != null && tallennettuUri.isNotEmpty) {
-      final bool lupaVoimassa = await _onkoSafLupaVoimassa(tallennettuUri);
-      if (lupaVoimassa) {
-        _safTreeUri = tallennettuUri;
-        if (tallennettuTila == 'saf' || tallennettuTila == 'auto') {
+    // Verify that the saved SAF permission is still valid
+    if (savedUri != null && savedUri.isNotEmpty) {
+      final bool permissionValid = await _isSafPermissionValid(savedUri);
+      if (permissionValid) {
+        _safTreeUri = savedUri;
+        if (savedMode == 'saf' || savedMode == 'auto') {
           _activeMode = BookStorageMode.saf;
           _initialized = true;
           return _activeMode;
@@ -145,9 +145,9 @@ class BookStorageService {
       }
     }
 
-    // Jos suoralukuoikeus on myönnetty (tai vanhempi Android), käytetään suoralukua
-    final bool suoraOikeus = await PermissionHelper.onkoTallennustilaOikeus();
-    if (suoraOikeus || _androidSdkInt < 30) {
+    // If direct storage permission is granted (or older Android), use direct access
+    final bool hasDirectAccess = await PermissionHelper.hasStoragePermission();
+    if (hasDirectAccess || _androidSdkInt < 30) {
       _activeMode = BookStorageMode.direct;
     } else {
       _activeMode = BookStorageMode.direct;
@@ -157,18 +157,18 @@ class BookStorageService {
     return _activeMode;
   }
 
-  /// Onko joko SAF-lupa tai suoralukuoikeus kunnossa.
-  Future<bool> onkoKirjakansioKaytettavissa() async {
+  /// Whether either SAF permission or direct storage permission is available.
+  Future<bool> isBookFolderAccessible() async {
     if (!Platform.isAndroid) return true;
     if (isSafMode && _safTreeUri != null) {
-      return await _onkoSafLupaVoimassa(_safTreeUri!);
+      return await _isSafPermissionValid(_safTreeUri!);
     }
-    return await PermissionHelper.onkoTallennustilaOikeus();
+    return await PermissionHelper.hasStoragePermission();
   }
 
-  /// Avaa Androidin SAF-kansionvalitsimen (esiohjattuna Books-kansioon) ja
-  /// kytkee pysyvän SAF-tilan käyttöön.
-  Future<bool> valitseSafKansio({String oletusAlikansio = 'Books'}) async {
+  /// Opens the Android SAF folder picker (pre-navigated to the Books folder) and
+  /// enables persistent SAF mode.
+  Future<bool> selectSafFolder({String oletusAlikansio = 'Books'}) async {
     if (!Platform.isAndroid) return false;
     try {
       final String? treeUri = await _channel.invokeMethod<String>('pickDirectory', {
@@ -184,15 +184,15 @@ class BookStorageService {
       await prefs.setString(_prefMode, 'saf');
       return true;
     } catch (e) {
-      debugPrint('SAF-kansion valinta epäonnistui: $e');
+      debugPrint('Failed to select SAF folder: $e');
       return false;
     }
   }
 
-  /// Vaihtaa tallennustilan takaisin suoraan levyhakemistoon (`/Books`).
-  Future<bool> vaihdaSuoralukuun({bool pyydaOikeus = true}) async {
+  /// Switches the storage mode back to direct filesystem access (`/Books`).
+  Future<bool> switchToDirectAccess({bool pyydaOikeus = true}) async {
     if (Platform.isAndroid && pyydaOikeus) {
-      final ok = await PermissionHelper.pyydaTallennustilaOikeus();
+      final ok = await PermissionHelper.requestStoragePermission();
       if (!ok) return false;
     }
     _activeMode = BookStorageMode.direct;
@@ -203,7 +203,7 @@ class BookStorageService {
     return true;
   }
 
-  Future<bool> _onkoSafLupaVoimassa(String treeUri) async {
+  Future<bool> _isSafPermissionValid(String treeUri) async {
     try {
       final res = await _channel.invokeMethod<bool>('hasPersistedUriPermission', {
         'treeUri': treeUri,
@@ -214,7 +214,7 @@ class BookStorageService {
     }
   }
 
-  /// Listaa kaikki kirjatiedostot aktiivisesta kirjakansiosta (SAF tai suoraluku).
+  /// Lists all book files in the active book folder (SAF or direct access).
   Future<List<StoredBookFile>> listaaKirjat({
     String? suoraPolkuOverride,
     List<String> paatteet = defaultBookExtensions,
@@ -237,18 +237,18 @@ class BookStorageService {
       }).toList();
     }
 
-    // Suoraluku levyltä
-    final String polku = suoraPolkuOverride ?? _directDirectoryPath;
-    if (polku.isEmpty) return [];
-    Directory dir = Directory(polku);
+    // Direct read from disk
+    final String dirPath = suoraPolkuOverride ?? _directDirectoryPath;
+    if (dirPath.isEmpty) return [];
+    Directory dir = Directory(dirPath);
     if (!await dir.exists() && Platform.isAndroid) {
       final alt = Directory('/sdcard/Books');
       if (await alt.exists()) dir = alt;
     }
     if (!await dir.exists()) return [];
 
-    final List<StoredBookFile> tulokset = [];
-    final lowerPaatteet = paatteet.map((e) => e.toLowerCase()).toSet();
+    final List<StoredBookFile> results = [];
+    final lowerExts = paatteet.map((e) => e.toLowerCase()).toSet();
     final baseLen = dir.path.endsWith(Platform.pathSeparator) ? dir.path.length : dir.path.length + 1;
 
     try {
@@ -260,7 +260,7 @@ class BookStorageService {
         final lower = name.toLowerCase();
         if (lower.endsWith('.part') || lower.endsWith('.tmp')) continue;
         final ext = p.extension(lower);
-        if (lowerPaatteet.isNotEmpty && !lowerPaatteet.contains(ext)) continue;
+        if (lowerExts.isNotEmpty && !lowerExts.contains(ext)) continue;
 
         int mod = 0;
         int size = 0;
@@ -271,7 +271,7 @@ class BookStorageService {
         } catch (_) {}
 
         final rel = entity.path.length > baseLen ? entity.path.substring(baseLen) : name;
-        tulokset.add(StoredBookFile(
+        results.add(StoredBookFile(
           location: entity.path,
           name: name,
           relativePath: rel,
@@ -280,15 +280,15 @@ class BookStorageService {
         ));
       }
     } catch (e) {
-      debugPrint('Virhe hakemiston suorassa listauksessa: $e');
+      debugPrint('Error listing directory directly: $e');
     }
 
-    return tulokset;
+    return results;
   }
 
-  /// Tarkistaa onko samanniminen kirjatiedosto jo olemassa kohdekansiossa.
-  /// Palauttaa olemassa olevan tiedoston osoitteen (polku tai SAF URI) tai null.
-  Future<String?> etsiKirjaNimella(String tiedostonimi, {String? suoraPolkuOverride}) async {
+  /// Checks whether a book file with the same name already exists in the target folder.
+  /// Returns the existing file's address (path or SAF URI) or null.
+  Future<String?> findBookByName(String tiedostonimi, {String? suoraPolkuOverride}) async {
     if (isSafMode && _safTreeUri != null) {
       try {
         return await _channel.invokeMethod<String>('exists', {
@@ -300,8 +300,8 @@ class BookStorageService {
       }
     }
 
-    final polku = p.join(suoraPolkuOverride ?? _directDirectoryPath, tiedostonimi);
-    if (await File(polku).exists()) return polku;
+    final filePath = p.join(suoraPolkuOverride ?? _directDirectoryPath, tiedostonimi);
+    if (await File(filePath).exists()) return filePath;
     if (Platform.isAndroid) {
       final alt = p.join('/sdcard/Books', tiedostonimi);
       if (await File(alt).exists()) return alt;
@@ -309,8 +309,8 @@ class BookStorageService {
     return null;
   }
 
-  /// Tarkistaa onko annettu kirjan osoite (polku tai SAF URI) yhä olemassa.
-  Future<bool> tiedostoOlemassa(String location) async {
+  /// Checks whether the given book address (path or SAF URI) still exists.
+  Future<bool> fileExists(String location) async {
     if (location.isEmpty) return false;
     if (location.startsWith('content://')) {
       if (!Platform.isAndroid) return false;
@@ -326,8 +326,8 @@ class BookStorageService {
     return File(location).exists();
   }
 
-  /// Hakee tiedoston viimeisimmän muokkausajan millisekunteina.
-  Future<int> haeMuokkausaika(String location) async {
+  /// Gets the file's last modified timestamp in milliseconds.
+  Future<int> getModifiedTime(String location) async {
     if (location.isEmpty) return 0;
     if (location.startsWith('content://')) {
       if (!Platform.isAndroid) return 0;
@@ -350,25 +350,25 @@ class BookStorageService {
     return 0;
   }
 
-  /// Lukee kirjatiedoston sisällön tavuina (toimii sekä suoralle polulle että SAF URI:lle).
-  Future<Uint8List> lueTavut(String location) async {
+  /// Reads the book file's contents as bytes (works for both direct paths and SAF URIs).
+  Future<Uint8List> readBytes(String location) async {
     if (location.startsWith('content://')) {
       final Uint8List? bytes = await _channel.invokeMethod<Uint8List>('readBytes', {
         'documentUri': location,
       });
       if (bytes == null) {
-        throw FileSystemException('SAF-tiedoston luku epäonnistui', location);
+        throw FileSystemException('Failed to read SAF file', location);
       }
       return bytes;
     }
     return await File(location).readAsBytes();
   }
 
-  /// Valmistelee paikallisen tiedostopolun lukijalle (esim. pdfrx) tai skannerille.
-  /// - Suoraluvussa palauttaa suoraan alkuperäisen polun (0 kopiointia).
-  /// - SAF-tilassa kopioi tiedoston tarvittaessa sovelluksen välimuistiin (`cache/saf_books`)
-  ///   ja käyttää samaa välimuistikopiota, jos tiedosto ei ole muuttunut.
-  Future<String> valmisteleLukuTiedosto(
+  /// Prepares a local file path for the reader (e.g. pdfrx) or scanner.
+  /// - In direct mode, returns the original path directly (0 copies).
+  /// - In SAF mode, copies the file to the app cache (`cache/saf_books`) if needed
+  ///   and reuses the cached copy if the file has not changed.
+  Future<String> prepareReadableFile(
     String location, {
     String? tiedostonimi,
     int? muokkausaika,
@@ -377,10 +377,10 @@ class BookStorageService {
       return location;
     }
 
-    final cacheDir = await _haeSafValimuistiHakemisto();
-    final ext = p.extension(tiedostonimi ?? puraTiedostonimi(location)).toLowerCase();
+    final cacheDir = await _getSafCacheDirectory();
+    final ext = p.extension(tiedostonimi ?? extractFileName(location)).toLowerCase();
     final safeExt = ext.isNotEmpty ? ext : '.bin';
-    final int mtime = muokkausaika ?? await haeMuokkausaika(location);
+    final int mtime = muokkausaika ?? await getModifiedTime(location);
     final hash = sha256.convert(utf8.encode('$location|$mtime')).toString().substring(0, 24);
     final destPath = p.join(cacheDir.path, 'book_$hash$safeExt');
 
@@ -394,16 +394,16 @@ class BookStorageService {
       'destPath': destPath,
     });
 
-    // Siivotaan vanhimpia välimuistikopioita taustalla, ettei cache kasva rajattomasti
-    _siivoaSafValimuistiTaustalla(cacheDir, maxTiedostoja: 12);
+    // Clean up older cached copies in the background so the cache does not grow unbounded
+    _cleanupSafCacheInBackground(cacheDir, maxFiles: 12);
 
     return destPath;
   }
 
-  /// Kirjoittaa paikallisen tiedoston aktiiviseen kirjakansioon atomisesti (.part -> lopullinen nimi).
-  /// Palauttaa luodun tiedoston osoitteen (polku tai SAF URI) tai null, jos tiedosto on jo olemassa
-  /// eikä [ylikirjoita] ole päällä.
-  Future<String?> kirjoitaTiedostoPolusta(
+  /// Atomically writes a local file to the active book folder (.part -> final name).
+  /// Returns the created file's address (path or SAF URI), or null if the file already exists
+  /// and [ylikirjoita] is false.
+  Future<String?> writeFileFromPath(
     String lahdePolku,
     String tiedostonimi, {
     bool ylikirjoita = false,
@@ -414,33 +414,33 @@ class BookStorageService {
         'treeUri': _safTreeUri,
         'localSourcePath': lahdePolku,
         'fileName': tiedostonimi,
-        'mimeType': mimeTypeTiedostonimelle(tiedostonimi),
+        'mimeType': mimeTypeForFileName(tiedostonimi),
         'overwrite': ylikirjoita,
       });
     }
 
-    final kohdeKansio = suoraPolkuOverride ?? _directDirectoryPath;
-    final dir = Directory(kohdeKansio);
+    final targetFolder = suoraPolkuOverride ?? _directDirectoryPath;
+    final dir = Directory(targetFolder);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
 
-    final kohdePolku = p.join(kohdeKansio, tiedostonimi);
-    final kohdeFile = File(kohdePolku);
-    if (!ylikirjoita && await kohdeFile.exists()) {
+    final targetPath = p.join(targetFolder, tiedostonimi);
+    final targetFile = File(targetPath);
+    if (!ylikirjoita && await targetFile.exists()) {
       return null;
     }
 
-    // Kirjoitetaan ensin .part-tiedostoon ja nimetään valmiiksi lopuksi
-    final partPath = '$kohdePolku.part';
+    // Write to a .part file first, then rename to the final name
+    final partPath = '$targetPath.part';
     final partFile = File(partPath);
     try {
       await File(lahdePolku).copy(partPath);
-      if (await kohdeFile.exists()) {
-        await kohdeFile.delete();
+      if (await targetFile.exists()) {
+        await targetFile.delete();
       }
-      await partFile.rename(kohdePolku);
-      return kohdePolku;
+      await partFile.rename(targetPath);
+      return targetPath;
     } catch (e) {
       if (await partFile.exists()) {
         try {
@@ -451,9 +451,9 @@ class BookStorageService {
     }
   }
 
-  /// Kirjoittaa tavutaulukon suoraan aktiiviseen kirjakansioon atomisesti (.part -> lopullinen nimi).
-  /// Erityisesti hyödyllinen kirjoittavassa Flutter-sovelluksessa.
-  Future<String?> kirjoitaTavut(
+  /// Atomically writes a byte array directly to the active book folder (.part -> final name).
+  /// Especially useful in a companion writer Flutter app.
+  Future<String?> writeBytes(
     Uint8List tavut,
     String tiedostonimi, {
     bool ylikirjoita = false,
@@ -464,32 +464,32 @@ class BookStorageService {
         'treeUri': _safTreeUri,
         'bytes': tavut,
         'fileName': tiedostonimi,
-        'mimeType': mimeTypeTiedostonimelle(tiedostonimi),
+        'mimeType': mimeTypeForFileName(tiedostonimi),
         'overwrite': ylikirjoita,
       });
     }
 
-    final kohdeKansio = suoraPolkuOverride ?? _directDirectoryPath;
-    final dir = Directory(kohdeKansio);
+    final targetFolder = suoraPolkuOverride ?? _directDirectoryPath;
+    final dir = Directory(targetFolder);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
 
-    final kohdePolku = p.join(kohdeKansio, tiedostonimi);
-    final kohdeFile = File(kohdePolku);
-    if (!ylikirjoita && await kohdeFile.exists()) {
+    final targetPath = p.join(targetFolder, tiedostonimi);
+    final targetFile = File(targetPath);
+    if (!ylikirjoita && await targetFile.exists()) {
       return null;
     }
 
-    final partPath = '$kohdePolku.part';
+    final partPath = '$targetPath.part';
     final partFile = File(partPath);
     try {
       await partFile.writeAsBytes(tavut, flush: true);
-      if (await kohdeFile.exists()) {
-        await kohdeFile.delete();
+      if (await targetFile.exists()) {
+        await targetFile.delete();
       }
-      await partFile.rename(kohdePolku);
-      return kohdePolku;
+      await partFile.rename(targetPath);
+      return targetPath;
     } catch (e) {
       if (await partFile.exists()) {
         try {
@@ -500,8 +500,8 @@ class BookStorageService {
     }
   }
 
-  /// Poistaa yhden kirjatiedoston (suoraluku tai SAF).
-  Future<bool> poistaTiedosto(String location) async {
+  /// Deletes a single book file (direct access or SAF).
+  Future<bool> deleteFile(String location) async {
     if (location.isEmpty) return false;
     if (location.startsWith('content://')) {
       try {
@@ -524,31 +524,31 @@ class BookStorageService {
     return false;
   }
 
-  /// Poistaa kaikki kirjatiedostot (sekä calibre_metadata.json:n) aktiivisesta kirjakansiosta (SAF tai suoraluku).
-  Future<int> tyhjennaKirjakansio({
+  /// Deletes all book files (as well as calibre_metadata.json) from the active book folder (SAF or direct access).
+  Future<int> clearBookFolder({
     String? suoraPolkuOverride,
     List<String> paatteet = defaultBookExtensions,
   }) async {
     if (isSafMode && _safTreeUri != null) {
-      int poistettu = 0;
+      int deletedCount = 0;
       try {
         final count = await _channel.invokeMethod<int>('clearDirectory', {
           'treeUri': _safTreeUri,
           'extensions': paatteet,
         });
-        poistettu = count ?? 0;
+        deletedCount = count ?? 0;
       } catch (_) {}
-      // Poistetaan myös mahdollinen calibre_metadata.json, jotta SAF vastaa suoralukua
+      // Also delete calibre_metadata.json if present, so SAF matches direct access
       try {
-        final calibreLoc = await etsiKirjaNimella('calibre_metadata.json');
-        if (calibreLoc != null && await poistaTiedosto(calibreLoc)) {
-          poistettu++;
+        final calibreLoc = await findBookByName('calibre_metadata.json');
+        if (calibreLoc != null && await deleteFile(calibreLoc)) {
+          deletedCount++;
         }
       } catch (_) {}
-      return poistettu;
+      return deletedCount;
     }
 
-    int poistettu = 0;
+    int deletedCount = 0;
     try {
       Directory dir = Directory(suoraPolkuOverride ?? _directDirectoryPath);
       if (!await dir.exists() && Platform.isAndroid) {
@@ -561,16 +561,16 @@ class BookStorageService {
           if (entity is File) {
             try {
               await entity.delete();
-              poistettu++;
+              deletedCount++;
             } catch (_) {}
           }
         }
       }
     } catch (_) {}
-    return poistettu;
+    return deletedCount;
   }
 
-  Future<Directory> _haeSafValimuistiHakemisto() async {
+  Future<Directory> _getSafCacheDirectory() async {
     final tempDir = await getTemporaryDirectory();
     final cacheDir = Directory(p.join(tempDir.path, 'saf_books'));
     if (!await cacheDir.exists()) {
@@ -579,7 +579,7 @@ class BookStorageService {
     return cacheDir;
   }
 
-  void _siivoaSafValimuistiTaustalla(Directory cacheDir, {int maxTiedostoja = 12}) {
+  void _cleanupSafCacheInBackground(Directory cacheDir, {int maxFiles = 12}) {
     Future(() async {
       try {
         final files = cacheDir
@@ -588,8 +588,8 @@ class BookStorageService {
             .map((f) => MapEntry(f, f.statSync().modified.millisecondsSinceEpoch))
             .toList()
           ..sort((a, b) => b.value.compareTo(a.value));
-        if (files.length > maxTiedostoja) {
-          for (final entry in files.skip(maxTiedostoja)) {
+        if (files.length > maxFiles) {
+          for (final entry in files.skip(maxFiles)) {
             try {
               await entry.key.delete();
             } catch (_) {}
@@ -599,8 +599,8 @@ class BookStorageService {
     });
   }
 
-  /// Purkaa puhtaan tiedostonimen joko tavallisesta polusta tai SAF content://-URI:sta.
-  static String puraTiedostonimi(String location) {
+  /// Extracts a clean file name from either a regular path or a SAF content:// URI.
+  static String extractFileName(String location) {
     if (!location.startsWith('content://')) {
       return p.basename(location);
     }
@@ -616,14 +616,14 @@ class BookStorageService {
     return p.basename(location);
   }
 
-  /// Normalisoi kirjan sijainnin vakaaksi kanoniseksi avaimeksi lukukohdille,
-  /// kirjanmerkeille ja TTS-tilalle.
+  /// Normalizes a book's location into a stable canonical key for reading positions,
+  /// bookmarks, and TTS state.
   ///
-  /// Jos Androidin ExternalStorageProviderin SAF-URI osoittaa sisäiseen muistiin
-  /// (`primary:Books/kirja.pdf`), se normalisoidaan muotoon
-  /// `/storage/emulated/0/Books/kirja.pdf` — näin lukutiedot ja kirjanmerkit
-  /// säilyvät 100 % yhteensopivina vaihdettaessa suoraluvun ja SAF:n välillä!
-  static String normalisoiTunniste(String location) {
+  /// If an Android ExternalStorageProvider SAF URI points to internal storage
+  /// (`primary:Books/kirja.pdf`), it is normalized to
+  /// `/storage/emulated/0/Books/kirja.pdf` so reading data and bookmarks remain
+  /// 100% compatible when switching between direct access and SAF.
+  static String normalizeIdentifier(String location) {
     if (!location.startsWith('content://')) {
       return location;
     }
@@ -642,7 +642,7 @@ class BookStorageService {
     return location;
   }
 
-  static String mimeTypeTiedostonimelle(String tiedostonimi) {
+  static String mimeTypeForFileName(String tiedostonimi) {
     switch (p.extension(tiedostonimi).toLowerCase()) {
       case '.pdf':
         return 'application/pdf';
@@ -656,7 +656,7 @@ class BookStorageService {
     }
   }
 
-  static String _puraSafKansionNimi(String treeUri) {
+  static String _decodeSafFolderName(String treeUri) {
     try {
       final decoded = Uri.decodeComponent(treeUri);
       final idx = decoded.indexOf('/tree/');

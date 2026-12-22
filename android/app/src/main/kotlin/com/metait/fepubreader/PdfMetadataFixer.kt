@@ -29,8 +29,8 @@ object PdfMetadataFixer {
     }
 
     /**
-     * Tunnistaa ja purkaa kaksoiskoodatun mojibake-tekstin (esim. UTF-8 tulkittuna Windows-1252:ksi).
-     * Esimerkki: "Ã¤" -> "ä", "Ã¶" -> "ö", "Ã¥" -> "å", "â€“" -> "–".
+     * Detects and decodes double-encoded mojibake text (e.g. UTF-8 misinterpreted as Windows-1252).
+     * Example: "Ã¤" -> "ä", "Ã¶" -> "ö", "Ã¥" -> "å", "â€“" -> "–".
      */
     fun korjaaMojibake(teksti: String): String {
         if (!teksti.contains("Ã") && !teksti.contains("â€") && !teksti.contains("Â")) {
@@ -51,29 +51,29 @@ object PdfMetadataFixer {
     }
 
     /**
-     * Tunnistaa raakatavujen merkistön juniversalchardet-kirjaston ja
-     * suomalaisille aineistoille viritetyn varamekanismin avulla.
+     * Detects the character encoding of raw bytes using juniversalchardet and
+     * a fallback tuned for Finnish content.
      */
     fun tunnistaJaDekoodaa(rawBytes: ByteArray?, fallbackCharsetName: String? = null): Pair<String, String>? {
         if (rawBytes == null || rawBytes.isEmpty()) return null
 
-        // 1. Tarkistetaan alkaako teksti UTF-16BE BOM:lla (FE FF)
+        // 1. Check whether the text starts with a UTF-16BE BOM (FE FF)
         if (rawBytes.size >= 2 && rawBytes[0] == 0xFE.toByte() && rawBytes[1] == 0xFF.toByte()) {
             val text = String(rawBytes, 2, rawBytes.size - 2, StandardCharsets.UTF_16BE)
-            return Pair(siistiTeksti(korjaaMojibake(text)), "UTF-16BE")
+            return Pair(cleanText(korjaaMojibake(text)), "UTF-16BE")
         }
 
-        // 2. Tarkistetaan alkaako teksti UTF-8 BOM:lla (EF BB BF)
+        // 2. Check whether the text starts with a UTF-8 BOM (EF BB BF)
         if (rawBytes.size >= 3 &&
             rawBytes[0] == 0xEF.toByte() &&
             rawBytes[1] == 0xBB.toByte() &&
             rawBytes[2] == 0xBF.toByte()
         ) {
             val text = String(rawBytes, 3, rawBytes.size - 3, StandardCharsets.UTF_8)
-            return Pair(siistiTeksti(korjaaMojibake(text)), "UTF-8")
+            return Pair(cleanText(korjaaMojibake(text)), "UTF-8")
         }
 
-        // 3. Tarkistetaan onko teksti UTF-16 ilman BOM:ia (vuorotellen nollatavut)
+        // 3. Check whether the text is UTF-16 without a BOM (alternating zero bytes)
         if (rawBytes.size >= 4 &&
             ((rawBytes[0] == 0.toByte() && rawBytes[2] == 0.toByte()) ||
              (rawBytes[1] == 0.toByte() && rawBytes[3] == 0.toByte()))
@@ -81,19 +81,19 @@ object PdfMetadataFixer {
             val isBE = rawBytes[0] == 0.toByte()
             val charset = if (isBE) StandardCharsets.UTF_16BE else StandardCharsets.UTF_16LE
             val text = String(rawBytes, charset)
-            return Pair(siistiTeksti(korjaaMojibake(text)), charset.name())
+            return Pair(cleanText(korjaaMojibake(text)), charset.name())
         }
 
-        // 4. Jos koko dokumentille on jo tunnistettu yhteinen merkistö yhdistetystä näytteestä:
+        // 4. If a common charset was already detected for the whole document from the combined sample:
         if (fallbackCharsetName != null && fallbackCharsetName.isNotEmpty()) {
             try {
                 val charset = Charset.forName(fallbackCharsetName)
                 val text = String(rawBytes, charset)
-                return Pair(siistiTeksti(korjaaMojibake(text)), fallbackCharsetName)
+                return Pair(cleanText(korjaaMojibake(text)), fallbackCharsetName)
             } catch (_: Exception) {}
         }
 
-        // 5. Käytetään juniversalchardet UniversalDetector -kirjastoa
+        // 5. Use the juniversalchardet UniversalDetector library
         val detector = UniversalDetector(null)
         detector.handleData(rawBytes, 0, rawBytes.size)
         detector.dataEnd()
@@ -104,12 +104,12 @@ object PdfMetadataFixer {
             try {
                 val charset = Charset.forName(detectedCharsetName)
                 val text = String(rawBytes, charset)
-                return Pair(siistiTeksti(korjaaMojibake(text)), detectedCharsetName)
+                return Pair(cleanText(korjaaMojibake(text)), detectedCharsetName)
             } catch (_: Exception) {}
         }
 
-        // 6. Varavaihtoehdot lyhyille teksteille:
-        // Yritetään ensin validia UTF-8:aa
+        // 6. Fallbacks for short texts:
+        // First try valid UTF-8
         try {
             val utf8Decoder = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
@@ -117,29 +117,29 @@ object PdfMetadataFixer {
             val byteBuffer = ByteBuffer.wrap(rawBytes)
             val charBuffer = utf8Decoder.decode(byteBuffer)
             val text = charBuffer.toString()
-            return Pair(siistiTeksti(korjaaMojibake(text)), "UTF-8 (fallback)")
+            return Pair(cleanText(korjaaMojibake(text)), "UTF-8 (fallback)")
         } catch (_: Exception) {}
 
-        // Yritetään Windows-1252 / ISO-8859-1 (suomalaisille PDF-tiedostoille erittäin yleinen)
+        // Try Windows-1252 / ISO-8859-1 (very common for Finnish PDF files)
         try {
             val win1252 = Charset.forName("windows-1252")
             val text = String(rawBytes, win1252)
-            return Pair(siistiTeksti(korjaaMojibake(text)), "WINDOWS-1252 (fallback)")
+            return Pair(cleanText(korjaaMojibake(text)), "WINDOWS-1252 (fallback)")
         } catch (_: Exception) {}
 
-        return Pair(siistiTeksti(korjaaMojibake(String(rawBytes, StandardCharsets.ISO_8859_1))), "ISO-8859-1")
+        return Pair(cleanText(korjaaMojibake(String(rawBytes, StandardCharsets.ISO_8859_1))), "ISO-8859-1")
     }
 
-    private fun siistiTeksti(text: String): String {
+    private fun cleanText(text: String): String {
         return text.replace("\u0000", "")
             .replace(Regex("""\s+"""), " ")
             .trim()
     }
 
     /**
-     * Etsii yhdistetystä tavunäytteestä todennäköisimmän merkistön juniversalchardetilla.
+     * Finds the most likely charset from a combined byte sample using juniversalchardet.
      */
-    private fun tunnistaYhteinenMerkisto(sampleBytes: ByteArray): String? {
+    private fun detectCommonCharset(sampleBytes: ByteArray): String? {
         if (sampleBytes.isEmpty()) return null
         val detector = UniversalDetector(null)
         detector.handleData(sampleBytes, 0, sampleBytes.size)
@@ -150,73 +150,73 @@ object PdfMetadataFixer {
     }
 
     /**
-     * Lukee XMP-metadatasta (Dublin Core ja Adobe XML) kentät kevyesti ilman raskaita lisäkirjastoja.
+     * Lightweight reader for XMP metadata (Dublin Core and Adobe XML) without heavy extra libraries.
      */
-    private fun lueXmpMetatiedot(document: PDDocument): Map<String, String> {
-        val tulokset = mutableMapOf<String, String>()
+    private fun readXmpMetadata(document: PDDocument): Map<String, String> {
+        val results = mutableMapOf<String, String>()
         try {
-            val catalog = document.documentCatalog ?: return tulokset
-            val metadata = catalog.metadata ?: return tulokset
-            val inputStream = metadata.createInputStream() ?: return tulokset
+            val catalog = document.documentCatalog ?: return results
+            val metadata = catalog.metadata ?: return results
+            val inputStream = metadata.createInputStream() ?: return results
             val xmlText = inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            if (xmlText.isEmpty()) return tulokset
+            if (xmlText.isEmpty()) return results
 
             // dc:title
             val titleMatch = Regex("""<dc:title>[\s\S]*?<rdf:li[^>]*>(.*?)</rdf:li>[\s\S]*?</dc:title>""", RegexOption.IGNORE_CASE)
                 .find(xmlText)
             if (titleMatch != null) {
-                tulokset["title"] = siistiTeksti(korjaaMojibake(puraXmlEntiteetit(titleMatch.groupValues[1])))
+                results["title"] = cleanText(korjaaMojibake(unescapeXmlEntities(titleMatch.groupValues[1])))
             }
 
-            // dc:creator (kirjailija)
+            // dc:creator (author)
             val creatorMatch = Regex("""<dc:creator>[\s\S]*?<rdf:li[^>]*>(.*?)</rdf:li>[\s\S]*?</dc:creator>""", RegexOption.IGNORE_CASE)
                 .find(xmlText)
             if (creatorMatch != null) {
-                tulokset["author"] = siistiTeksti(korjaaMojibake(puraXmlEntiteetit(creatorMatch.groupValues[1])))
+                results["author"] = cleanText(korjaaMojibake(unescapeXmlEntities(creatorMatch.groupValues[1])))
             }
 
             // dc:publisher
             val pubMatch = Regex("""<dc:publisher>[\s\S]*?<rdf:li[^>]*>(.*?)</rdf:li>[\s\S]*?</dc:publisher>""", RegexOption.IGNORE_CASE)
                 .find(xmlText)
             if (pubMatch != null) {
-                tulokset["publisher"] = siistiTeksti(korjaaMojibake(puraXmlEntiteetit(pubMatch.groupValues[1])))
+                results["publisher"] = cleanText(korjaaMojibake(unescapeXmlEntities(pubMatch.groupValues[1])))
             }
 
             // dc:date
             val dateMatch = Regex("""<dc:date>[\s\S]*?<rdf:li[^>]*>(.*?)</rdf:li>[\s\S]*?</dc:date>""", RegexOption.IGNORE_CASE)
                 .find(xmlText) ?: Regex("""<xmp:CreateDate>(.*?)</xmp:CreateDate>""", RegexOption.IGNORE_CASE).find(xmlText)
             if (dateMatch != null) {
-                tulokset["date"] = dateMatch.groupValues[1].trim()
+                results["date"] = dateMatch.groupValues[1].trim()
             }
 
-            // dc:subject (tagit / avainsanat)
+            // dc:subject (tags / keywords)
             val subjectMatches = Regex("""<dc:subject>[\s\S]*?<rdf:Bag>([\s\S]*?)</rdf:Bag>[\s\S]*?</dc:subject>""", RegexOption.IGNORE_CASE)
                 .find(xmlText)
             if (subjectMatches != null) {
                 val lis = Regex("""<rdf:li[^>]*>(.*?)</rdf:li>""", RegexOption.IGNORE_CASE)
                     .findAll(subjectMatches.groupValues[1])
-                    .map { puraXmlEntiteetit(it.groupValues[1]).trim() }
+                    .map { unescapeXmlEntities(it.groupValues[1]).trim() }
                     .filter { it.isNotEmpty() }
                     .joinToString(", ")
                 if (lis.isNotEmpty()) {
-                    tulokset["keywords"] = lis
+                    results["keywords"] = lis
                 }
             }
 
-            // dc:language tai xmp kielitieto
+            // dc:language or xml:lang language metadata
             val langMatch = Regex("""<dc:language>[\s\S]*?<rdf:li[^>]*>(.*?)</rdf:li>[\s\S]*?</dc:language>""", RegexOption.IGNORE_CASE)
                 .find(xmlText) ?: Regex("""xml:lang=["'](.*?)["']""", RegexOption.IGNORE_CASE).find(xmlText)
             if (langMatch != null) {
                 val rawLang = langMatch.groupValues[1].trim().lowercase()
                 if (rawLang.isNotEmpty() && rawLang != "x-default") {
-                    tulokset["language"] = rawLang
+                    results["language"] = rawLang
                 }
             }
         } catch (_: Exception) {}
-        return tulokset
+        return results
     }
 
-    private fun puraXmlEntiteetit(text: String): String {
+    private fun unescapeXmlEntities(text: String): String {
         return text.replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
@@ -229,36 +229,36 @@ object PdfMetadataFixer {
     }
 
     /**
-     * Päättelee kielen koodin (esim. fi, sv, en) tekstin skandien tai yleisten sanojen perusteella.
+     * Infers the language code (e.g. fi, sv, en) from Nordic diacritics or common words.
      */
-    private fun paatteleKieliTekstista(teksti: String): String? {
-        val matala = teksti.lowercase()
-        val hasSkandi = matala.contains('ä') || matala.contains('ö')
-        val hasAring = matala.contains('å')
+    private fun inferLanguageFromText(text: String): String? {
+        val lower = text.lowercase()
+        val hasScandic = lower.contains('ä') || lower.contains('ö')
+        val hasAring = lower.contains('å')
 
-        if (hasAring && (matala.contains(" och ") || matala.contains(" för ") || matala.contains(" av "))) {
+        if (hasAring && (lower.contains(" och ") || lower.contains(" för ") || lower.contains(" av "))) {
             return "sv"
         }
-        if (hasSkandi && (matala.contains(" ja ") || matala.contains(" on ") || matala.contains(" ei ") || matala.contains(" kuin "))) {
+        if (hasScandic && (lower.contains(" ja ") || lower.contains(" on ") || lower.contains(" ei ") || lower.contains(" kuin "))) {
             return "fi"
         }
-        if (matala.contains(" the ") || matala.contains(" and ") || matala.contains(" of ") || matala.contains(" with ")) {
+        if (lower.contains(" the ") || lower.contains(" and ") || lower.contains(" of ") || lower.contains(" with ")) {
             return "en"
         }
-        if (hasSkandi) {
+        if (hasScandic) {
             return "fi"
         }
         return null
     }
 
     /**
-     * Suorittaa kehittyneen PDFBox- ja juniversalchardet-metatiedon erikoiskyselyn:
-     * 1. Kerää raakatavut COSDictionarysta (COSName.TITLE, COSName.AUTHOR, CREATOR, KEYWORDS, SUBJECT).
-     * 2. Yhdistää tavut yhdeksi näytteeksi, jotta juniversalchardet tunnistaa merkistön myös lyhyille teksteille.
-     * 3. Lukee ja yhdistää XMP-metatiedot (UTF-8 Dublin Core).
-     * 4. Tunnistaa kirjan kielen (/Lang-kenttä tai XMP dc:language).
-     * 5. Purkaa mahdolliset mojibake-virheet.
-     * 6. Jos tallennus on pyydetty, kirjoittaa korjatut tiedot standardissa UTF-16BE muodossa takaisin.
+     * Runs an advanced PDFBox and juniversalchardet metadata extraction query:
+     * 1. Collects raw bytes from COSDictionary (COSName.TITLE, COSName.AUTHOR, CREATOR, KEYWORDS, SUBJECT).
+     * 2. Combines bytes into a single sample so juniversalchardet can detect the charset even for short fields.
+     * 3. Reads and merges XMP metadata (UTF-8 Dublin Core).
+     * 4. Detects the book language (/Lang field or XMP dc:language).
+     * 5. Decodes any mojibake errors.
+     * 6. If saving is requested, writes the fixed metadata back in standard UTF-16BE format.
      */
     fun suoritaMetaErikoiskysely(
         context: Context,
@@ -274,7 +274,7 @@ object PdfMetadataFixer {
         if (!isSafUri && (file == null || !file.exists() || !file.canRead())) {
             return mapOf(
                 "success" to false,
-                "error" to "Tiedostoa ei löydy tai sitä ei voi lukea: $tiedostoPolku"
+                "error" to "File not found or not readable: $tiedostoPolku"
             )
         }
 
@@ -285,7 +285,7 @@ object PdfMetadataFixer {
                     PDDocument.load(input)
                 } ?: return mapOf(
                     "success" to false,
-                    "error" to "SAF-tiedostoa ei voitu avata lukemista varten: $tiedostoPolku"
+                    "error" to "Could not open SAF file for reading: $tiedostoPolku"
                 )
             } else {
                 PDDocument.load(file!!)
@@ -293,19 +293,19 @@ object PdfMetadataFixer {
             val info: PDDocumentInformation = document.documentInformation ?: PDDocumentInformation()
             val cosDict: COSDictionary = info.cosObject
 
-            // 1. Kerätään raakatavut COSDictionarysta
+            // 1. Collect raw bytes from COSDictionary
             val titleItem = cosDict.getItem(COSName.TITLE) as? COSString
             val authorItem = cosDict.getItem(COSName.AUTHOR) as? COSString
             val creatorItem = (cosDict.getItem(COSName.CREATOR) ?: cosDict.getItem(COSName.PRODUCER)) as? COSString
             val kwItem = cosDict.getItem(COSName.KEYWORDS) as? COSString
             val subjectItem = cosDict.getItem(COSName.SUBJECT) as? COSString
 
-            // 2. Yhdistetty tavunäyte tilastollista tunnistinta varten (ohittaa BOM-tavut)
+            // 2. Combined byte sample for statistical charset detection (skips BOM bytes)
             val combinedStream = ByteArrayOutputStream()
             listOf(titleItem, authorItem, creatorItem, kwItem, subjectItem).forEach { item ->
                 if (item != null) {
                     val bytes = item.bytes
-                    // Lisätään vain jos ei ole UTF-16BE BOM:ia (FE FF)
+                    // Only include if there is no UTF-16BE BOM (FE FF)
                     if (bytes.size >= 2 && !(bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte())) {
                         combinedStream.write(bytes)
                         combinedStream.write(' '.code)
@@ -313,7 +313,7 @@ object PdfMetadataFixer {
                 }
             }
             val combinedSample = combinedStream.toByteArray()
-            val commonDetectedCharset = tunnistaYhteinenMerkisto(combinedSample)
+            val commonDetectedCharset = detectCommonCharset(combinedSample)
 
             var detectedTitle: String? = null
             var detectedAuthor: String? = null
@@ -321,7 +321,7 @@ object PdfMetadataFixer {
             var detectedKeywords: String? = null
             var usedCharset: String? = commonDetectedCharset
 
-            // Puretaan otsikko
+            // Decode title
             if (titleItem != null) {
                 val pair = tunnistaJaDekoodaa(titleItem.bytes, commonDetectedCharset)
                 if (pair != null) {
@@ -330,7 +330,7 @@ object PdfMetadataFixer {
                 }
             }
 
-            // Puretaan kirjailija
+            // Decode author
             if (authorItem != null) {
                 val pair = tunnistaJaDekoodaa(authorItem.bytes, commonDetectedCharset)
                 if (pair != null) {
@@ -339,7 +339,7 @@ object PdfMetadataFixer {
                 }
             }
 
-            // Puretaan kustantaja / luoja
+            // Decode publisher / creator
             if (creatorItem != null) {
                 val pair = tunnistaJaDekoodaa(creatorItem.bytes, commonDetectedCharset)
                 if (pair != null) {
@@ -348,7 +348,7 @@ object PdfMetadataFixer {
                 }
             }
 
-            // Puretaan avainsanat
+            // Decode keywords
             if (kwItem != null) {
                 val pair = tunnistaJaDekoodaa(kwItem.bytes, commonDetectedCharset)
                 if (pair != null) {
@@ -356,8 +356,8 @@ object PdfMetadataFixer {
                 }
             }
 
-            // 3. Luetaan XMP-metatiedot ja täydennetään puuttuvat kentät
-            val xmpData = lueXmpMetatiedot(document)
+            // 3. Read XMP metadata and fill in missing fields
+            val xmpData = readXmpMetadata(document)
             if (detectedTitle.isNullOrEmpty() && !xmpData["title"].isNullOrEmpty()) {
                 detectedTitle = xmpData["title"]
                 if (usedCharset == null) usedCharset = "UTF-8 (XMP)"
@@ -372,7 +372,7 @@ object PdfMetadataFixer {
                 detectedKeywords = xmpData["keywords"]
             }
 
-            // 4. Kielitiedon selvittäminen (/Lang-kenttä, XMP tai tekstisisältö)
+            // 4. Determine language (/Lang field, XMP, or text content)
             var detectedLanguage: String? = null
             try {
                 val catalog = document.documentCatalog
@@ -388,19 +388,19 @@ object PdfMetadataFixer {
                 detectedLanguage = xmpData["language"]
             }
             if (detectedLanguage.isNullOrEmpty()) {
-                val yhdistettyTeksti = listOfNotNull(detectedTitle, detectedAuthor, detectedKeywords).joinToString(" ")
-                detectedLanguage = paatteleKieliTekstista(yhdistettyTeksti)
+                val combinedText = listOfNotNull(detectedTitle, detectedAuthor, detectedKeywords).joinToString(" ")
+                detectedLanguage = inferLanguageFromText(combinedText)
             }
 
-            // Siistitään kielikoodi (esim. fi-fi -> fi)
+            // Normalize language code (e.g. fi-fi -> fi)
             if (!detectedLanguage.isNullOrEmpty()) {
-                val osat = detectedLanguage.split(Regex("""[-_]"""))
-                if (osat.isNotEmpty() && osat[0].length == 2) {
-                    detectedLanguage = osat[0]
+                val parts = detectedLanguage.split(Regex("""[-_]"""))
+                if (parts.isNotEmpty() && parts[0].length == 2) {
+                    detectedLanguage = parts[0]
                 }
             }
 
-            // 5. Julkaisuvuosi / Päivämäärä
+            // 5. Publish year / date
             var publishYear = 0
             var publishDateText: String? = null
             try {
@@ -422,29 +422,29 @@ object PdfMetadataFixer {
                 }
             }
 
-            // 6. Tallennus takaisin PDF-tiedostoon UTF-16BE-standardina
-            var tallennettuPdfään = false
+            // 6. Save back to the PDF file in UTF-16BE standard format
+            var savedToPdf = false
             if (tallennaTakaisinPdfTiedostoon) {
                 try {
-                    var muuttunut = false
+                    var changed = false
                     if (!detectedTitle.isNullOrEmpty()) {
                         info.title = detectedTitle
-                        muuttunut = true
+                        changed = true
                     }
                     if (!detectedAuthor.isNullOrEmpty()) {
                         info.author = detectedAuthor
-                        muuttunut = true
+                        changed = true
                     }
                     if (!detectedPublisher.isNullOrEmpty()) {
                         info.creator = detectedPublisher
-                        muuttunut = true
+                        changed = true
                     }
                     if (!detectedKeywords.isNullOrEmpty()) {
                         info.keywords = detectedKeywords
-                        muuttunut = true
+                        changed = true
                     }
 
-                    if (muuttunut) {
+                    if (changed) {
                         document.documentInformation = info
                         if (isSafUri && safUri != null) {
                             val tempOut = File.createTempFile("pdfbox_meta_", ".pdf", context.cacheDir)
@@ -455,14 +455,14 @@ object PdfMetadataFixer {
                                         input.copyTo(out, bufferSize = 64 * 1024)
                                         out.flush()
                                     }
-                                    tallennettuPdfään = true
+                                    savedToPdf = true
                                 }
                             } finally {
                                 if (tempOut.exists()) tempOut.delete()
                             }
                         } else if (file != null) {
                             document.save(file)
-                            tallennettuPdfään = true
+                            savedToPdf = true
                         }
                     }
                 } catch (_: Exception) {}
@@ -481,14 +481,14 @@ object PdfMetadataFixer {
                 "publishDateText" to (publishDateText ?: ""),
                 "publishYear" to publishYear,
                 "tags" to tagsList,
-                "detectedCharset" to (usedCharset ?: "Tuntematon"),
+                "detectedCharset" to (usedCharset ?: "Unknown"),
                 "language" to (detectedLanguage ?: ""),
-                "savedToPdf" to tallennettuPdfään
+                "savedToPdf" to savedToPdf
             )
         } catch (e: Exception) {
             return mapOf(
                 "success" to false,
-                "error" to (e.message ?: "Tuntematon virhe PDFBox-käsittelyssä")
+                "error" to (e.message ?: "Unknown error during PDFBox processing")
             )
         } finally {
             try {
