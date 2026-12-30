@@ -22,6 +22,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'pdf_page.dart';
 import 'epub_page.dart';
 import 'book_search_page.dart';
+import 'collections_page.dart';
 import 'local_file_picker_page.dart';
 
 enum BookSortCriteria {
@@ -88,6 +89,9 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkForChangesOnResume();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      IndexedBookScanner.exportReadBooksJson();
     }
   }
 
@@ -106,11 +110,19 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
 
     _isCheckingOnResume = true;
     try {
+      final int importedRead =
+          await IndexedBookScanner.importReadBooksJsonIfNewer();
+      if (importedRead > 0 && mounted) {
+        await _loadUserCollections();
+      }
       final bool hasChanged = await IndexedBookScanner.checkForChangesInBackground(
         widget.directoryPath,
         _books,
       );
-      if (hasChanged && mounted && !_isScanningInBackground && !BookImportService.instance.isImporting) {
+      if ((importedRead > 0 || hasChanged) &&
+          mounted &&
+          !_isScanningInBackground &&
+          !BookImportService.instance.isImporting) {
         await _startAutomaticLoad();
       }
     } catch (_) {
@@ -148,6 +160,53 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     return list;
   }
 
+  Future<void> _openCollectionsPage() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => CollectionsPage(
+          books: _books,
+          userCollections: _userCollections,
+          onCollectionsChanged: (updated) {
+            if (!mounted) return;
+            setState(() {
+              _userCollections = updated;
+              if (_selectedCollection != null &&
+                  !_getAllCollections().contains(_selectedCollection)) {
+                _selectedCollection = null;
+              }
+            });
+            _saveUserCollections();
+          },
+          onBooksUpdated: () {
+            if (!mounted) return;
+            setState(() {});
+          },
+        ),
+      ),
+    );
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  /// Opens a collection selection menu on long-press to attach [book] to a collection.
+  /// Checks if the book is already in the chosen collection and avoids duplicates.
+  Future<void> _showAddToCollectionMenu(IndexedBook book) async {
+    await BookItemDialogs.showAddToCollectionMenu(
+      context: context,
+      book: book,
+      collections: _getAllCollections(),
+      onEdit: () => _showEditDialog(book),
+      onCreateNewCollection: _showNewCollectionDialog,
+      onBookUpdated: () {
+        if (mounted) {
+          setState(() {});
+        }
+      },
+    );
+  }
+
   Future<void> _showNewCollectionDialog() async {
     final ctrl = TextEditingController();
     final name = await showDialog<String>(
@@ -181,6 +240,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
           _statusFilter = BookshelfStatusFilter.all;
         });
         await _saveUserCollections();
+        await IndexedBookScanner.touchCollectionTimestamp(name);
       } else {
         setState(() {
           _selectedCollection = name;
@@ -336,8 +396,21 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     }
 
     try {
-      final updatedList =
+      var updatedList =
           await IndexedBookScanner.synkronoiKirjahakemisto(widget.directoryPath);
+
+      // After syncing book files into the index (and ensuring storage permission),
+      // import any updated reading positions and collections from /Books/read_books.json
+      // so newly arrived books and collections are both visible in the combo immediately.
+      final int importedRead = await IndexedBookScanner.importReadBooksJsonIfNewer(
+        directDirOverride:
+            BookStorageService.instance.isSafMode ? null : widget.directoryPath,
+        ignoreStamp: true,
+      );
+      if (importedRead > 0) {
+        updatedList = await IndexedBookScanner.lueIndeksi();
+      }
+      await _loadUserCollections();
 
       if (mounted) {
         setState(() {
@@ -391,6 +464,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                   ),
                   IconButton(
                     icon: const Icon(Icons.close),
+                    tooltip: 'Sulje',
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
@@ -521,13 +595,18 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
 
   // 1A. Import from local storage (internal storage browser + Done button)
   Future<void> _importFromLocalStorage({required bool isFolder}) async {
-    // In pure SAF mode without broad storage permission, fall back to the system file picker
-    if (Platform.isAndroid &&
-        BookStorageService.instance.isSafMode &&
-        !await PermissionHelper.hasStoragePermission()) {
-      if (!mounted) return;
-      await _importFromGoogleDrive(isFolder: isFolder);
-      return;
+    if (Platform.isAndroid && !await PermissionHelper.hasStoragePermission()) {
+      if (BookStorageService.instance.isSafMode) {
+        if (!mounted) return;
+        await _importFromGoogleDrive(isFolder: isFolder);
+        return;
+      }
+      final granted = await PermissionHelper.requestStoragePermission();
+      if (!granted) {
+        if (!mounted) return;
+        await _importFromGoogleDrive(isFolder: isFolder);
+        return;
+      }
     }
 
     if (!mounted) return;
@@ -682,7 +761,25 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
 
       if (importResult.importedCount > 0) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${importResult.importedCount} kirjaa lisätty /Books-kansioon!')),
+          SnackBar(
+            content: Text(
+              importResult.skipped.isNotEmpty
+                  ? '${importResult.importedCount} kirjaa lisätty /Books-kansioon (${importResult.skipped.length} ohitettu).'
+                  : '${importResult.importedCount} kirjaa lisätty /Books-kansioon!',
+            ),
+          ),
+        );
+      } else if (importResult.skipped.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Ei uusia kirjoja tuotu (${importResult.skipped.length} ohitettu).'),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Ei uusia .pdf / .epub / .mobi -kirjoja tuotavaksi.'),
+          ),
         );
       }
 
@@ -707,7 +804,25 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
 
       if (importResult.importedCount > 0) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${importResult.importedCount} kirjaa lisätty /Books-kansioon!')),
+          SnackBar(
+            content: Text(
+              importResult.skipped.isNotEmpty
+                  ? '${importResult.importedCount} kirjaa lisätty /Books-kansioon (${importResult.skipped.length} ohitettu).'
+                  : '${importResult.importedCount} kirjaa lisätty /Books-kansioon!',
+            ),
+          ),
+        );
+      } else if (importResult.skipped.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Ei uusia kirjoja tuotu (${importResult.skipped.length} ohitettu).'),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Kansiosta ei löytynyt .pdf / .epub / .mobi -kirjoja.'),
+          ),
         );
       }
 
@@ -724,6 +839,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
       oletusScrollRatio: book.lastReadScrollRatio,
     );
     if (!mounted) return;
+    final int openedAtMs = DateTime.now().millisecondsSinceEpoch;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -739,8 +855,26 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
               ),
       ),
     );
+    if (!mounted) return;
+    // Update the just-read book's timestamp immediately so the bookshelf shows it
+    // as the newest book without waiting for async reader dispose() disk writes.
+    final int returnedAtMs = DateTime.now().millisecondsSinceEpoch;
+    final int freshReadTs = returnedAtMs > openedAtMs ? returnedAtMs : openedAtMs;
+    setState(() {
+      final idx = _books.indexWhere((k) => k.path == book.path);
+      if (idx != -1 && _books[idx].lastReadTimestamp < freshReadTs) {
+        _books[idx].lastReadTimestamp = freshReadTs;
+      }
+    });
+
+    await ReadingPositionService.saveToDisk();
+    await ReadingPositionService.waitForPendingSaves();
     final index = await IndexedBookScanner.lueIndeksi();
     if (!mounted) return;
+    final int freshIdx = index.indexWhere((k) => k.path == book.path);
+    if (freshIdx != -1 && index[freshIdx].lastReadTimestamp < freshReadTs) {
+      index[freshIdx].lastReadTimestamp = freshReadTs;
+    }
     setState(() {
       _books = index;
     });
@@ -756,6 +890,14 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         builder: (context) => BookSearchPage(
           kirjat: _books,
           kaikkiKokoelmat: _getAllCollections(),
+          onKokoelmaLuotu: (newCol) {
+            if (!mounted || _userCollections.contains(newCol)) return;
+            setState(() {
+              _userCollections.add(newCol);
+            });
+            _saveUserCollections();
+            IndexedBookScanner.touchCollectionTimestamp(newCol);
+          },
           onKirjaPaivitetty: (updated) {
             if (!mounted) return;
             setState(() {
@@ -1803,6 +1945,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
                   )
                 : IconButton(
                     icon: const Icon(Icons.close, size: 18),
+                    tooltip: 'Sulje ilmoitus',
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
                     onPressed: () => BookImportService.instance.resetState(),
@@ -1842,6 +1985,78 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
     );
   }
 
+  Widget _buildCollectionSelectorRow(String activeLang, {bool inlineInTitle = false}) {
+    final allCols = _getAllCollections();
+    final String? activeValue =
+        (_selectedCollection != null && allCols.contains(_selectedCollection))
+            ? _selectedCollection
+            : null;
+    final row = Row(
+      mainAxisSize: inlineInTitle ? MainAxisSize.min : MainAxisSize.max,
+      children: [
+        const Icon(Icons.folder_special, size: 18, color: Colors.white),
+        const SizedBox(width: 8),
+        Flexible(
+          fit: inlineInTitle ? FlexFit.loose : FlexFit.tight,
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String?>(
+              value: activeValue,
+              isExpanded: !inlineInTitle,
+              isDense: true,
+              dropdownColor: Colors.blue.shade800,
+              iconEnabledColor: Colors.white,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: inlineInTitle ? 16 : 14,
+                fontWeight: FontWeight.w600,
+              ),
+              items: [
+                DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text(
+                    AppLocaleService.t('bookshelfTitle', activeLang),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                ...allCols.map(
+                  (col) => DropdownMenuItem<String?>(
+                    value: col,
+                    child: Text(
+                      col,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+              onChanged: (val) {
+                setState(() {
+                  _selectedCollection = val;
+                });
+              },
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        IconButton(
+          icon: const Icon(Icons.collections_bookmark, color: Colors.white, size: 22),
+          tooltip: 'Hallitse kokoelmia',
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          onPressed: _openCollectionsPage,
+        ),
+      ],
+    );
+    if (inlineInTitle) return row;
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: Colors.blue.shade700.withValues(alpha: 0.35),
+      ),
+      child: row,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final filteredBooks = _getFilteredAndSortedBooks();
@@ -1851,22 +2066,40 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
         ? filteredBooks.first
         : null;
     final otherBooks = latestBook != null ? filteredBooks.skip(1).toList() : filteredBooks;
+    final bool isNarrow = MediaQuery.of(context).size.width < 600;
 
     return ValueListenableBuilder<String>(
       valueListenable: AppLocaleService.effectiveLangNotifier,
       builder: (context, activeLang, _) => Scaffold(
       appBar: AppBar(
-        title: Text(AppLocaleService.t('bookshelfTitle', activeLang)),
+        title: isNarrow
+            ? Text(AppLocaleService.t('bookshelfTitle', activeLang))
+            : _buildCollectionSelectorRow(activeLang, inlineInTitle: true),
         backgroundColor: Colors.blueAccent,
-        bottom: _isScanningInBackground
-            ? const PreferredSize(
-                preferredSize: Size.fromHeight(4),
-                child: LinearProgressIndicator(
-                  minHeight: 4,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.orange),
+        bottom: isNarrow
+            ? PreferredSize(
+                preferredSize: Size.fromHeight(_isScanningInBackground ? 46 : 42),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildCollectionSelectorRow(activeLang),
+                    if (_isScanningInBackground)
+                      const LinearProgressIndicator(
+                        minHeight: 4,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.orange),
+                      ),
+                  ],
                 ),
               )
-            : null,
+            : (_isScanningInBackground
+                ? const PreferredSize(
+                    preferredSize: Size.fromHeight(4),
+                    child: LinearProgressIndicator(
+                      minHeight: 4,
+                      valueColor: AlwaysStoppedAnimation<Color>(Colors.orange),
+                    ),
+                  )
+                : null),
         actions: [
           IconButton(
             icon: const Icon(Icons.search, color: Colors.black),
@@ -2210,7 +2443,7 @@ class _ListBookPageState extends State<ListBookPage> with WidgetsBindingObserver
             child: InkWell(
               borderRadius: const BorderRadius.horizontal(left: Radius.circular(8)),
               onTap: () => _openBook(book),
-              onLongPress: () => _showEditDialog(book),
+              onLongPress: () => _showAddToCollectionMenu(book),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
@@ -2477,6 +2710,7 @@ class SkippedBooksPage extends StatelessWidget {
         actions: [
           IconButton(
             icon: const Icon(Icons.copy_all),
+            tooltip: 'Kopioi kaikki',
             onPressed: () {
               final allText = skippedBooks.map((b) => "${b.title} (${b.reason})").join("\n");
               _copyToClipboard(context, allText);
@@ -2493,6 +2727,7 @@ class SkippedBooksPage extends StatelessWidget {
             subtitle: Text(book.reason),
             trailing: IconButton(
               icon: const Icon(Icons.copy),
+              tooltip: 'Kopioi',
               onPressed: () => _copyToClipboard(context, book.title),
             ),
           );

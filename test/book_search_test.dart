@@ -207,8 +207,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Sinuhe egyptiläinen'), findsOneWidget);
 
-      // Long press on a book returns it for reading
-      await tester.longPress(find.text('Sinuhe egyptiläinen'));
+      // Short tap expands metadata (without the old long-press hint) and tapping
+      // "Avaa kirja lukuun" returns the book for reading
+      await tester.tap(find.text('Sinuhe egyptiläinen'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pitkä painallus rivillä avaa kirjan lukemista varten'), findsNothing);
+      await tester.ensureVisible(find.text('Avaa kirja lukuun'));
+      await tester.tap(find.text('Avaa kirja lukuun'));
       await tester.pumpAndSettle();
       expect(openedBook, isNotNull);
       expect(openedBook!.title, equals('Sinuhe egyptiläinen'));
@@ -345,6 +350,76 @@ void main() {
 
       expect(deletedBook?.path, equals('/storage/emulated/0/Books/sinuhe.pdf'));
       expect(find.text('Sinuhe (Uusi laitos)'), findsNothing);
+    });
+
+    test('findDuplicatesByTitle löytää samannimiset kirjat eri formaateissa ja painoksissa', () {
+      final books = [
+        IndexedBook(title: 'Dune', path: '/Books/dune.epub', isPdf: false, thumbnailPath: '', publishYear: 1965),
+        IndexedBook(title: 'dune', path: '/Books/dune_2nd.pdf', isPdf: true, thumbnailPath: '', publishYear: 2020),
+        IndexedBook(title: 'Unique Book', path: '/Books/unique.epub', isPdf: false, thumbnailPath: ''),
+        IndexedBook(
+          title: 'Dune',
+          path: '/Books/dune_deleted.epub',
+          isPdf: false,
+          thumbnailPath: '',
+          isDeletedByUser: true,
+        ),
+      ];
+
+      final incase = BookSearchService.findDuplicatesByTitle(books, caseSensitive: false);
+      expect(incase.length, equals(2));
+      expect(incase.map((b) => b.path).toSet(), equals({'/Books/dune.epub', '/Books/dune_2nd.pdf'}));
+
+      final sensitive = BookSearchService.findDuplicatesByTitle(books, caseSensitive: true);
+      expect(sensitive, isEmpty);
+
+      final roundTrip = IndexedBook.fromJson(books.last.toJson());
+      expect(roundTrip.isDeletedByUser, isTrue);
+    });
+
+    testWidgets('Hae duplikaateja -ikoni ja Poistetut kirjat -ikoni toimivat hakusivulla', (tester) async {
+      final sampleBooks = [
+        IndexedBook(title: 'Dune', path: '/Books/dune.epub', isPdf: false, thumbnailPath: '', author: 'Frank Herbert'),
+        IndexedBook(title: 'Dune', path: '/Books/dune.pdf', isPdf: true, thumbnailPath: '', author: 'Frank Herbert', publishYear: 2021),
+        IndexedBook(title: 'Other Book', path: '/Books/other.epub', isPdf: false, thumbnailPath: '', author: 'Jane Doe'),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BookSearchPage(kirjat: sampleBooks),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap "Hae duplikaateja" icon
+      await tester.tap(find.byTooltip('Hae duplikaateja'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Dune'), findsNWidgets(2));
+      expect(find.text('Other Book'), findsNothing);
+
+      // Narrow duplicate results using the title search field
+      await tester.enterText(find.byType(TextField).first, 'Dune');
+      await tester.pumpAndSettle();
+      // 1 EditableText in the search field + 2 matching result rows
+      expect(find.text('Dune'), findsNWidgets(3));
+
+      // Entering a non-matching query empties the duplicate list
+      await tester.enterText(find.byType(TextField).first, 'Nonexistent');
+      await tester.pumpAndSettle();
+      expect(find.text('Dune'), findsNothing);
+
+      // Open "Poistetut kirjat" page
+      await tester.tap(find.byTooltip('Poistetut kirjat'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      for (int i = 0; i < 10; i++) {
+        await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      expect(find.text('Poistetut kirjat (0)'), findsOneWidget);
+      expect(find.text('Ei käyttäjän poistamia kirjoja.'), findsOneWidget);
+      expect(find.byTooltip('Kirjoita user_deleted_books.json /Books-hakemistoon'), findsOneWidget);
     });
   });
 }

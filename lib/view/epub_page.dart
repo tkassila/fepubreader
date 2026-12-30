@@ -92,6 +92,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
   // Progressive text selection, 5s selection notice, and sentence controls
   ProgressiveSelectionResult? _progressiveResult;
   String? _selectionNotice;
+  bool _selectionPanelDismissed = false;
   Timer? _selectionTimer;
   final ProgressiveTextSelector _progressiveSelector = ProgressiveTextSelector();
   final Map<int, TextSelectionScope> _chapterScopes = {};
@@ -104,6 +105,8 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
   final GlobalKey _ttsAnchorKey2 = GlobalKey();
   bool _isUserScrolling1 = false;
   bool _isUserScrolling2 = false;
+  bool _followTtsWord1 = true;
+  bool _followTtsWord2 = true;
   int _lastEpubMatchPlainOffset1 = -1;
   int _lastEpubMatchPlainOffset2 = -1;
   int _lastEpubMatchPage1 = -1;
@@ -153,8 +156,11 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
     bool pakota = false,
   }) {
     final bool isScrolling = viewIndex == 1 ? _isUserScrolling1 : _isUserScrolling2;
-    if (isScrolling && !pakota) return;
+    final bool isFollowing = viewIndex == 1 ? _followTtsWord1 : _followTtsWord2;
+    if ((isScrolling || !isFollowing) && !pakota) return;
 
+    // Scroll the EPUB chapter so the spoken word anchor stays visible and at least
+    // 2 lines above the floating black TTS control bar when it is shown.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final tts = viewIndex == 1 ? _ttsService : _ttsService2;
@@ -164,12 +170,58 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
       final int ttsPage = tts.currentPageNumber > 0 ? tts.currentPageNumber : visPage;
       if (!pakota && visPage != ttsPage) return;
 
+      final bool showBarForPane = !_isFullscreen &&
+          tts.isSpeechActive &&
+          (!_dualPane || _activePane == viewIndex);
+      final double lineHeightPx = _fontSize * ReaderSettingsService.notifier.value.lineHeight;
+      final double minClearance = showBarForPane
+          ? BookTtsService.floatingBarBottomInset(compact: _dualPane) + (2.0 * lineHeightPx)
+          : 0.0;
+
+      final ctrlMap = viewIndex == 1 ? _scrollControllersView1 : _scrollControllersView2;
+      final sc = (ttsPage - 1 >= 0 && ttsPage - 1 < _chapters.length)
+          ? ctrlMap[ttsPage - 1]
+          : null;
+
       final anchorKey = viewIndex == 1 ? _ttsAnchorKey1 : _ttsAnchorKey2;
       final anchorCtx = anchorKey.currentContext;
       if (anchorCtx != null) {
+        if (showBarForPane && sc != null && sc.hasClients) {
+          final anchorBox = anchorCtx.findRenderObject() as RenderBox?;
+          final viewportBox = sc.position.context.storageContext.findRenderObject() as RenderBox?;
+          if (anchorBox != null &&
+              viewportBox != null &&
+              anchorBox.hasSize &&
+              viewportBox.hasSize) {
+            final double vpHeight = viewportBox.size.height;
+            final double anchorTopInVp =
+                anchorBox.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
+            final double anchorBottomInVp = anchorTopInVp +
+                (anchorBox.size.height > lineHeightPx ? anchorBox.size.height : lineHeightPx);
+            final double maxAllowedBottom = vpHeight - minClearance;
+
+            if (anchorBottomInVp > maxAllowedBottom) {
+              final double delta = anchorBottomInVp - maxAllowedBottom;
+              // Add a small extra buffer so the line is comfortably above the 2-line floor.
+              final double targetOffset =
+                  (sc.offset + delta + (lineHeightPx * 0.5)).clamp(0.0, sc.position.maxScrollExtent);
+              if ((targetOffset - sc.offset).abs() > 2.0) {
+                sc.animateTo(
+                  targetOffset,
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOut,
+                );
+              }
+              return;
+            }
+            if (!pakota && anchorTopInVp >= 16.0) {
+              return;
+            }
+          }
+        }
         Scrollable.ensureVisible(
           anchorCtx,
-          alignment: 0.45,
+          alignment: showBarForPane ? 0.35 : 0.45,
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
@@ -177,21 +229,21 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
       }
 
       final double ratio = fallbackRatio ?? tts.currentProgressRatio;
-      final ctrlMap = viewIndex == 1 ? _scrollControllersView1 : _scrollControllersView2;
-      if (ttsPage - 1 >= 0 && ttsPage - 1 < _chapters.length) {
-        final sc = ctrlMap[ttsPage - 1];
-        if (sc != null && sc.hasClients && sc.position.maxScrollExtent > 0) {
-          final double kokoKorkeus = sc.position.maxScrollExtent + sc.position.viewportDimension;
-          final double sananSijainti = kokoKorkeus * ratio;
-          final double target = (sananSijainti - (sc.position.viewportDimension / 2.0))
-              .clamp(0.0, sc.position.maxScrollExtent);
-          if (pakota || (target - sc.offset).abs() > 20) {
-            sc.animateTo(
-              target,
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeOut,
-            );
-          }
+      if (sc != null && sc.hasClients && sc.position.maxScrollExtent > 0) {
+        final double kokoKorkeus = sc.position.maxScrollExtent + sc.position.viewportDimension;
+        final double sananSijainti = kokoKorkeus * ratio;
+        final double desiredTop = showBarForPane
+            ? ((sc.position.viewportDimension - minClearance) * 0.5)
+                .clamp(24.0, sc.position.viewportDimension * 0.5)
+            : (sc.position.viewportDimension / 2.0);
+        final double target =
+            (sananSijainti - desiredTop).clamp(0.0, sc.position.maxScrollExtent);
+        if (pakota || (target - sc.offset).abs() > 20) {
+          sc.animateTo(
+            target,
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOut,
+          );
         }
       }
     });
@@ -344,6 +396,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _saveReadingPositionAndTtsState();
+      IndexedBookScanner.exportReadBooksJson();
     } else if (state == AppLifecycleState.resumed) {
       // Refresh the voice cache so voices downloaded in Android TTS settings
       // become available immediately without restarting the app.
@@ -556,6 +609,13 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
     _selectionTimer?.cancel();
   }
 
+  void _dismissSelectionPanel() {
+    _selectionTimer?.cancel();
+    setState(() {
+      _selectionPanelDismissed = true;
+    });
+  }
+
   void _clearSelection() {
     _selectionTimer?.cancel();
     _progressiveSelector.reset();
@@ -563,6 +623,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
     setState(() {
       _progressiveResult = null;
       _selectionNotice = null;
+      _selectionPanelDismissed = false;
       _lastSelectedText = '';
     });
   }
@@ -591,6 +652,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
       _selectionPane = kohde;
       if (_dualPane) _activePane = kohde;
       _selectionNotice = ilmoitus;
+      _selectionPanelDismissed = false;
       _progressiveResult = rangeRes ??
           ProgressiveSelectionResult(
             selectedText: clean,
@@ -645,6 +707,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
       _selectedEpubText = result.selectedText;
       _lastSelectedText = result.selectedText;
       _selectionNotice = result.noticeText;
+      _selectionPanelDismissed = false;
     });
     _startSelectionTimer();
   }
@@ -656,6 +719,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
       _selectedEpubText = result.selectedText;
       _lastSelectedText = result.selectedText;
       _selectionNotice = result.noticeText;
+      _selectionPanelDismissed = false;
     });
     _startSelectionTimer();
   }
@@ -1320,6 +1384,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
                           ),
                         IconButton(
                           icon: const Icon(Icons.close, size: 20),
+                          tooltip: 'Sulje',
                           onPressed: () => Navigator.pop(ctx),
                         ),
                       ],
@@ -1571,8 +1636,41 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
 
   // 2d) Resumes speech for the selected pane (1 or 2) from the paused word
   // and returns to the pause location even if the reader scrolled elsewhere.
+  void _jumpToTtsWord(int viewIndex) {
+    final tts = viewIndex == 1 ? _ttsService : _ttsService2;
+    if (!tts.isSpeechActive ||
+        tts.currentPageNumber < 1 ||
+        tts.currentPageNumber > _chapters.length) {
+      return;
+    }
+    if (viewIndex == 1) {
+      _followTtsWord1 = true;
+    } else {
+      _followTtsWord2 = true;
+    }
+    final int ttsPage = tts.currentPageNumber;
+    final int visPage = _resolveVisibleEpubPage(viewIndex);
+    final pageCtrl = viewIndex == 1 ? _pageController : _pageController2;
+    if (ttsPage != visPage && pageCtrl.hasClients) {
+      setState(() {
+        if (viewIndex == 1) {
+          _currentPage = ttsPage;
+        } else {
+          _currentPage2 = ttsPage;
+        }
+      });
+      pageCtrl.jumpToPage(ttsPage - 1);
+    }
+    _scrollTtsWordToCenter(viewIndex, fallbackRatio: tts.currentProgressRatio, pakota: true);
+  }
+
   void _resumeSpeech([int viewIndex = 1]) {
     _setActivePane(viewIndex);
+    if (viewIndex == 1) {
+      _followTtsWord1 = true;
+    } else {
+      _followTtsWord2 = true;
+    }
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
     if (_chapters.isEmpty) return;
 
@@ -1867,10 +1965,12 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
                           ),
                           IconButton(
                             icon: Icon(Icons.arrow_upward, color: appearance.themeMode.textColor),
+                            tooltip: 'Edellinen osuma',
                             onPressed: _searchResults.isNotEmpty ? () => _jumpToSearchMatch(-1) : null,
                           ),
                           IconButton(
                             icon: Icon(Icons.arrow_downward, color: appearance.themeMode.textColor),
+                            tooltip: 'Seuraava osuma',
                             onPressed: _searchResults.isNotEmpty ? () => _jumpToSearchMatch(1) : null,
                           ),
                           Text(
@@ -1902,7 +2002,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
                 ],
               ),
               // Floating sentence selector and quick actions
-              if (_progressiveResult != null)
+              if (_progressiveResult != null && !_selectionPanelDismissed)
                 SelectionControlPanel(
                   result: _progressiveResult,
                   onUnitChanged: _changeSelectionUnit,
@@ -1964,9 +2064,9 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
                       _setAsMetaTitle(sel);
                     }
                   },
-                  onDismiss: _clearSelection,
+                  onDismiss: _dismissSelectionPanel,
                 )
-              else if (_selectionNotice != null)
+              else if (_selectionNotice != null && !_selectionPanelDismissed)
                 SelectionNoticeOverlay(
                   noticeText: _selectionNotice,
                   onTap: () {
@@ -1990,7 +2090,10 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
 
               // 2e) Single-pane bottom TTS control bar; in dual-pane mode each pane has its own bar
               if (!_isFullscreen && !_dualPane)
-                _ttsService.buildBottomControlBar(onResume: () => _resumeSpeech(1)),
+                _ttsService.buildBottomControlBar(
+                  onResume: () => _resumeSpeech(1),
+                  onJumpToWord: () => _jumpToTtsWord(1),
+                ),
             ],
           ),
           ),
@@ -2163,8 +2266,10 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
                     if (notification is ScrollStartNotification && notification.dragDetails != null) {
                       if (viewIndex == 1) {
                         _isUserScrolling1 = true;
+                        _followTtsWord1 = false;
                       } else {
                         _isUserScrolling2 = true;
+                        _followTtsWord2 = false;
                       }
                     } else if (notification is ScrollEndNotification) {
                       if (viewIndex == 1) {
@@ -2188,6 +2293,14 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
                   },
                   child: SingleChildScrollView(
                     controller: controllersMap[index],
+                    padding: EdgeInsets.only(
+                      bottom: (!_isFullscreen &&
+                              viewTts.isSpeechActive &&
+                              (!_dualPane || isFocused))
+                          ? BookTtsService.floatingBarBottomInset(compact: _dualPane) +
+                              (2.0 * _fontSize * appearance.lineHeight)
+                          : 0.0,
+                    ),
                     child: SelectionArea(
                     onSelectionChanged: (content) {
                       final text = content?.plainText ?? '';
@@ -2418,6 +2531,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> with WidgetsBindingObse
                   compact: true,
                   viewLabel: 'N$viewIndex',
                   onResume: () => _resumeSpeech(viewIndex),
+                  onJumpToWord: () => _jumpToTtsWord(viewIndex),
                 ),
             ],
           ),

@@ -67,6 +67,10 @@ class BookNavigationHelper {
   /// When the view is zoomed in so that the visible width ([viewportWidth]) is smaller
   /// than the line/page width ([lineWidth] or [pageWidth]), also centers the spoken word
   /// horizontally (clamped to page edges).
+  ///
+  /// When [bottomObstruction] is positive (e.g. the floating black TTS control bar height
+  /// converted to document coordinates), ensures the spoken word's line stays at least
+  /// 2 lines above the top of that obstruction.
   static ({double targetX, double targetY, bool shouldMove}) computeZoomedTtsCentering({
     required double wordCenterX,
     required double wordCenterY,
@@ -79,6 +83,9 @@ class BookNavigationHelper {
     double? viewportHeight,
     double? pageTop,
     double? pageBottom,
+    double? bottomObstruction,
+    double? wordBottomY,
+    double? lineHeight,
   }) {
     final double pageWidth = (pageRight - pageLeft).abs();
     final double effectiveLineWidth =
@@ -99,29 +106,47 @@ class BookNavigationHelper {
       } else {
         targetX = wordCenterX;
       }
-      moveX = (targetX - currentCenterX).abs() > 8.0;
+      moveX = (targetX - currentCenterX).abs() > 2.0;
     }
 
     // Clamp vertical centering inside the current page so a heading near the top
     // (e.g. "Introduction") does not pull the previous page (e.g. Copyright) back
     // into the upper half of the viewport or flip the page number backwards.
+    // When a bottom obstruction (floating TTS bar) is visible, lift the word so
+    // its line stays at least 2 lines above the bar.
+    final double effectiveLineH = (lineHeight != null && lineHeight > 0) ? lineHeight : 0.0;
+    final double minClearance = (bottomObstruction != null && bottomObstruction > 0)
+        ? bottomObstruction + (2.0 * effectiveLineH)
+        : 0.0;
+
     double targetY = wordCenterY;
-    if (viewportHeight != null &&
-        viewportHeight > 0 &&
-        pageTop != null &&
-        pageBottom != null &&
-        pageBottom > pageTop) {
+    bool needsLift = false;
+    if (viewportHeight != null && viewportHeight > 0) {
       final double halfViewH = viewportHeight / 2.0;
-      final double minY = pageTop + halfViewH;
-      final double maxY = pageBottom - halfViewH;
-      if (minY <= maxY) {
-        targetY = wordCenterY.clamp(minY, maxY);
-      } else {
-        targetY = (pageTop + pageBottom) / 2.0;
+      final double neededCenterY = minClearance > 0
+          ? (wordBottomY ?? wordCenterY) + minClearance - halfViewH
+          : double.negativeInfinity;
+
+      if (pageTop != null && pageBottom != null && pageBottom > pageTop) {
+        final double minY = pageTop + halfViewH;
+        double maxY = pageBottom - halfViewH;
+        if (minClearance > 0 && neededCenterY > maxY) {
+          maxY = neededCenterY;
+        }
+        if (minY <= maxY) {
+          targetY = wordCenterY.clamp(minY, maxY);
+        } else {
+          targetY = (pageTop + pageBottom) / 2.0;
+        }
       }
+
+      if (minClearance > 0 && targetY < neededCenterY) {
+        targetY = neededCenterY;
+      }
+      needsLift = minClearance > 0 && currentCenterY < neededCenterY - 2.0;
     }
 
-    final bool moveY = (targetY - currentCenterY).abs() > 20.0;
+    final bool moveY = needsLift || (targetY - currentCenterY).abs() > 20.0;
     return (
       targetX: targetX,
       targetY: targetY,

@@ -96,6 +96,49 @@ class BookSearchService {
     return order[index % order.length];
   }
 
+  /// Returns all active (non-deleted) books that share the same title across
+  /// different editions or formats (groups of 2 or more).
+  static List<IndexedBook> findDuplicatesByTitle(
+    List<IndexedBook> books, {
+    bool caseSensitive = false,
+  }) {
+    String normTitle(String title) {
+      final collapsed = title.trim().replaceAll(RegExp(r'\s+'), ' ');
+      return caseSensitive ? collapsed : collapsed.toLowerCase();
+    }
+
+    final Map<String, List<IndexedBook>> groups = {};
+    for (final book in books) {
+      if (book.isDeletedByUser) continue;
+      final key = normTitle(book.title);
+      if (key.isEmpty) continue;
+      groups.putIfAbsent(key, () => []).add(book);
+    }
+
+    final List<IndexedBook> duplicates = [];
+    for (final entry in groups.entries) {
+      if (entry.value.length >= 2) {
+        entry.value.sort((a, b) {
+          final fmt = (a.isPdf ? 'pdf' : 'epub').compareTo(b.isPdf ? 'pdf' : 'epub');
+          if (fmt != 0) return fmt;
+          final yr = a.publishYear.compareTo(b.publishYear);
+          if (yr != 0) return yr;
+          return a.path.compareTo(b.path);
+        });
+        duplicates.addAll(entry.value);
+      }
+    }
+
+    duplicates.sort((a, b) {
+      final cmp = normTitle(a.title).compareTo(normTitle(b.title));
+      if (cmp != 0) return cmp;
+      final fmt = (a.isPdf ? 'pdf' : 'epub').compareTo(b.isPdf ? 'pdf' : 'epub');
+      if (fmt != 0) return fmt;
+      return a.publishYear.compareTo(b.publishYear);
+    });
+    return duplicates;
+  }
+
   /// Checks whether [hakusana] is found as a substring in [kohdeTeksti].
   static bool matchesSubstring(String kohdeTeksti, String hakusana, bool caseSensitive) {
     if (hakusana.isEmpty) return true;
@@ -209,7 +252,7 @@ class BookSearchService {
     List<BookSearchCriterion> ehdot, {
     bool caseSensitive = false,
   }) {
-    List<IndexedBook> tulos = List<IndexedBook>.from(kirjat);
+    List<IndexedBook> tulos = kirjat.where((k) => !k.isDeletedByUser).toList();
     for (final ehto in ehdot) {
       if (ehto.query.trim().isEmpty) continue;
       tulos = tulos

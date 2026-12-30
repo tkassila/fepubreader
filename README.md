@@ -9,8 +9,12 @@ A Flutter-based **EPUB, PDF, and MOBI/PRC e-book reader** for Android (and deskt
 ### 1. Bookshelf & Library Management (`ListBookPage`)
 - **Supported formats:** Reads `.epub` and `.pdf` directly. Copied or imported `.mobi` and `.prc` files are automatically converted to `.epub` in the background (`MobiToEpubConverter`).
 - **Storage modes:** Works both with direct filesystem access (`/Books`) and Android **Storage Access Framework (SAF)** (`ACTION_OPEN_DOCUMENT_TREE`). You can switch between SAF and direct access in **Settings (`⚙️`)** while preserving reading positions and bookmarks via canonical path normalization.
-- **Importing books (`+`):** Import individual files or entire folders from device storage or system file pickers/Google Drive. Duplicate detection prevents overwriting existing books, and writes use atomic `.part` -> rename operations.
-- **Filtering & sorting:** Filter by reading status (*All / Kaikki*, *In Progress / Kesken*, *Favorites / Suosikit*, *Finished / Luetut*) or custom user collections (`+ Kokoelma`), and sort by 8 criteria (last read, title, author, import date, publish date/year, publisher, tags, or series).
+- **Importing books (`+`):** Import individual files or entire folders recursively from device storage (`.pdf`, `.epub`, `.mobi`, `.prc`) or system file pickers/Google Drive. Duplicate detection checks both file names/paths and embedded metadata titles (`IndexedBookScanner.extractTitleForImport`) as well as user-deleted entries to prevent duplicates, and writes use atomic `.part` -> rename operations.
+- **Responsive AppBar & Collections (`CollectionsPage`):**
+  - On narrow portrait screens (phones), the Bookshelf AppBar uses 2 rows so the active collection dropdown (defaulting to the bookshelf label) and collections management icon stay accessible; on wider tablet/landscape screens they remain on a single row.
+  - Manage collections in `CollectionsPage`: create/rename/delete collections, remove multiple books at once from a collection (removing only the membership tag, not the book file), and add books to a collection via the book metadata dialog with duplicate-membership checking.
+- **Filtering & sorting:** Filter by reading status (*All / Kaikki*, *In Progress / Kesken*, *Favorites / Suosikit*, *Finished / Luetut*) or custom user collections, and sort by 8 criteria (last read, title, author, import date, publish date/year, publisher, tags, or series).
+- **Tooltips:** Icons across the bookshelf, search, and reading views provide short descriptive tooltips on long-press.
 - **Editing & deleting:**
   - **Tap** a book to open it at the last saved reading/TTS position.
   - **Long-press** a book row or tap the **pencil icon (`✏️`)** to edit metadata (title, author, publisher, year, series, series number, tags, favorite/finished flags, collections). For PDFs, **Meta erikoiskysely** uses Android native PDFBox + `juniversalchardet` to extract and repair encoded PDF metadata.
@@ -22,10 +26,17 @@ A Flutter-based **EPUB, PDF, and MOBI/PRC e-book reader** for Android (and deskt
 - Updates are detected automatically via file modification time and per-book `metadataSha256` hashes, while preserving reading progress, favorites, collections, and user-edited (`hasCustomMetadata`) entries.
 - **Manual imports:** Books imported manually without an entry in `calibre_metadata.json` automatically fall back to embedded EPUB/PDF metadata extraction and retain their metadata across future JSON updates.
 
-### 3. Multi-Criteria Metadata Search (`BookSearchPage`)
+### 3. Multi-Criteria Metadata Search (`BookSearchPage`, *"Search"* / *"Hae"*)
 - Open from the **magnifying glass (`🔍`)** on the bookshelf.
 - Stack multiple cumulative (**AND**) search controls; each control pairs a text input with a metadata field selector (*Title*, *Author*, *Publisher*, *Series*, *Series #*, *Tags*, *Description*, *Language*, *ISBN*, *Rating*, *Publish Year*, *Publish Date*, *Format*, *File Name*, *All*).
 - Includes dynamic live filtering, case-sensitivity toggle (`Aa`), and session persistence (returning from reading a book keeps your previous search and results; restarting the app reloads only the saved criteria).
+- **Duplicate search & Deleted Books (`user_deleted_books.json`):**
+  - Use the **Find Duplicates** icon next to `Aa` to list books sharing the same title (different editions/formats). You can further narrow duplicate results with the search fields.
+  - Deleting a book marks its metadata as user-deleted (`isDeletedByUser`), preserves it across rescans and restarts, and updates `/Books/user_deleted_books.json` so the book is not re-imported automatically.
+  - Open the **Deleted Books** page to browse deleted metadata, write/refresh `/Books/user_deleted_books.json`, or permanently remove an entry's metadata (which also removes it from `user_deleted_books.json`, allowing the book to be imported again).
+- **Reading-progress sync (`/Books/read_books.json`):**
+  - Use the sync icon on the Search page to export read-book positions to `/Books/read_books.json` (also updated automatically when exiting the app).
+  - On startup, if `/Books/read_books.json` has been updated, local reading positions are updated when the remote entry has a newer timestamp and a further page, or when a local book lacks a saved reading position.
 - **Short tap** a result row to expand full metadata underneath; **long-press** to open the book; use the inline **edit (`✏️`)** and **delete (`🗑️`)** icons (with confirmation) directly from search results.
 
 ### 4. Reading View (EPUB & PDF)
@@ -44,7 +55,7 @@ A Flutter-based **EPUB, PDF, and MOBI/PRC e-book reader** for Android (and deskt
 Selecting text in either EPUB or PDF opens both the **top white context menu** and the **bottom black selection control panel** (`SelectionControlPanel`):
 - **Logical selection units (`1 sana ▼`):** Tap the center unit pill to switch between **sana** (*word*, default), **lause** (*sentence*), **kappale** (*paragraph*), and **otsikon kappaleet** (*heading section*). Sentence boundaries span single line wraps and preserve decimals/numbered headings, and PDF selections are highlighted line-by-line.
 - **Adjust & shift (`<<`, `<`, `>`, `>>`):** `<` / `Vähennä` and `>` / `+ Laajenna` decrease or increase the number of selected units (`x` of the active unit), while `<<` and `>>` shift the `x`-unit selection left or right through the text.
-- **Synchronized menus:** The white top context menu remains visible while you adjust or shift the highlight from the bottom panel, and all actions in both menus operate on the updated selection until you close either menu or trigger an action:
+- **Synchronized menus & dismissing the bottom panel:** The white top context menu remains visible while you adjust or shift the highlight from the bottom panel, and all actions in both menus operate on the updated selection. Tapping the top-right **X** button on the lower black selection panel hides only that panel while keeping the text highlight, selection handles/controls, and upper toolbar visible; re-selecting, adjusting the selection, or tapping already-selected text (PDF) re-opens the lower panel. All actions:
   - **Copy**, **Web Search**, and **AI Search** (with optional voice input via `speech_to_text`).
   - **Translate / Dictionary:**
     - **Google Translate:** On Android, sends the selected word/phrase directly to the Google Translate app (`ACTION_PROCESS_TEXT` / `ACTION_SEND`) so it appears pre-filled and ready to translate (falling back to `translate.google.com` in the browser if the app is not installed).
@@ -53,8 +64,8 @@ Selecting text in either EPUB or PDF opens both the **top white context menu** a
   - **Bookmark / Highlight** and **Set as book meta title**.
 
 ### 6. Text-to-Speech (TTS)
-- **Live word highlighting & auto-centering:** Highlights each spoken word in both EPUB and PDF and scrolls smoothly to keep it visible—including horizontal centering when zoomed in wider than the screen.
-- **Floating TTS control bar:** Appears when TTS is active or paused, offering a seek slider (`0%–100%`), `-3 words`, `Play/Pause`, yellow **Speech Settings** button (speed `0.4x–2.0x`, language/voice picker, offline voice pack installation/management, sleep timer for `15/30/45/60 min` or `End of chapter`), `Stop`, and `+3 words`.
+- **Live word highlighting, zoom preservation & auto-centering:** Highlights each spoken word in both EPUB and PDF and scrolls smoothly to keep it visible—including horizontal centering when zoomed in wider than the screen. Your chosen zoom level is preserved when jumping, resuming, or restoring TTS, and changing zoom during active TTS keeps horizontal line tracking active.
+- **Compact floating TTS control bar:** Appears when TTS is active or paused, offering a seek slider (`0%–100%`), `-3 words`, `Play/Pause`, yellow **Speech Settings** button (speed `0.4x–2.0x`, language/voice picker, offline voice pack installation/management, sleep timer for `15/30/45/60 min` or `End of chapter`), **Locate spoken word (`my_location`)** button (scrolls back to the highlighted spoken word without locking you out of browsing), `Stop`, and `+3 words`.
 - **Pause vs. Stop & browsing:**
   - **While paused:** You can freely scroll, zoom, and browse to other pages; the highlighted TTS word remains anchored at the paused position. Pressing **Resume** returns the view to the paused page/word and continues speaking from it.
   - **After Stop:** Clears the TTS highlight and position so normal browsing, starting TTS from the current page, and text selection (`Lue tästä`) work from the current location.

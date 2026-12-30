@@ -178,6 +178,7 @@ class ReaderSettingsService {
                       const Spacer(),
                       IconButton(
                         icon: const Icon(Icons.close, size: 20),
+                        tooltip: 'Sulje',
                         onPressed: () => Navigator.pop(ctx),
                       ),
                     ],

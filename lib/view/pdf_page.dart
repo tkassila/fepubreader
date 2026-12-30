@@ -70,6 +70,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
   final ProgressiveTextSelector _progressiveSelector = ProgressiveTextSelector();
   ProgressiveSelectionResult? _progressiveResult;
   String? _selectionNotice;
+  bool _selectionPanelDismissed = false;
   Timer? _noticeTimer;
   String _lastSelectedText = '';
   int? _lastSelectedPdfPage;
@@ -92,6 +93,14 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
   bool _ttsStateRestored2 = false;
   bool _isUserInteracting1 = false;
   bool _isUserInteracting2 = false;
+  bool _followTtsWord1 = true;
+  bool _followTtsWord2 = true;
+  double? _gestureStartZoom1;
+  double? _gestureStartZoom2;
+  Offset? _gestureStartCenter1;
+  Offset? _gestureStartCenter2;
+  double? _userTtsZoom1;
+  double? _userTtsZoom2;
   int _lastPdfMatchIndex1 = -1;
   int _lastPdfMatchIndex2 = -1;
   int _lastPdfMatchPage1 = -1;
@@ -257,7 +266,8 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
         : (viewIndex == 1 ? _currentPage : _currentPage2);
     if (curPage >= _totalPages) return;
 
-    final double savedZoom = ctrl.currentZoom;
+    final double savedZoom =
+        (viewIndex == 1 ? _userTtsZoom1 : _userTtsZoom2) ?? ctrl.currentZoom;
 
     // Find the next page with readable text (skip at most 5 empty/image-only pages)
     int nextPage = curPage + 1;
@@ -316,6 +326,8 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
           final cEnd = match.end.clamp(cStart + 1, raw.charRects.length);
           final firstRect = raw.charRects.boundingRect(start: cStart, end: cEnd);
           final docRect = ctrl.calcRectForRectInsidePage(pageNumber: nextPage, rect: firstRect);
+          final double barObstructionDoc =
+              _ttsBottomObstructionDoc(viewIndex, savedZoom);
           final centering = BookNavigationHelper.computeZoomedTtsCentering(
             wordCenterX: docRect.center.dx,
             wordCenterY: docRect.center.dy,
@@ -324,6 +336,12 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
             viewportWidth: ctrl.visibleRect.width,
             pageLeft: pageLayout.left,
             pageRight: pageLayout.right,
+            viewportHeight: ctrl.visibleRect.height,
+            pageTop: pageLayout.top,
+            pageBottom: pageLayout.bottom,
+            bottomObstruction: barObstructionDoc,
+            wordBottomY: docRect.bottom,
+            lineHeight: docRect.height,
           );
           target = Offset(centering.targetX, centering.targetY);
         }
@@ -350,11 +368,138 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
     );
   }
 
-  /// Centers the PDF viewport on the currently TTS-highlighted word in the given view,
-  /// preserving the user's active zoom level (including when zoomed horizontally).
-  void _centerPdfOnTtsWord(int viewIndex, {bool force = false}) {
+  /// Navigates to [targetPage] in [viewIndex] while preserving the user's current zoom level.
+  /// If a TTS word highlight already exists on [targetPage], centers directly on that word
+  /// (including horizontal centering when a line is wider than the viewport).
+  Future<void> _goToTtsPagePreservingZoom(
+    int viewIndex,
+    int targetPage, {
+    bool animate = true,
+  }) async {
+    final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
+    if (!ctrl.isReady || targetPage < 1) return;
+    final pageLayouts = ctrl.layout.pageLayouts;
+    if (targetPage > pageLayouts.length) return;
+
+    final double savedZoom =
+        (viewIndex == 1 ? _userTtsZoom1 : _userTtsZoom2) ?? ctrl.currentZoom;
+    final Rect pageLayout = pageLayouts[targetPage - 1];
+    final Rect visibleRect = ctrl.visibleRect;
+    final Offset currentCenter = ctrl.centerPosition;
+    final hlRect = viewIndex == 1 ? _ttsHighlightRect : _ttsHighlightRect2;
+    final int hlPage = viewIndex == 1 ? _ttsHighlightPage : _ttsHighlightPage2;
+
+    Offset target;
+    if (hlRect != null && hlPage == targetPage) {
+      final docRect = ctrl.calcRectForRectInsidePage(
+        pageNumber: targetPage,
+        rect: hlRect,
+      );
+      final double? lineDocWidth = _computeLineDocWidth(viewIndex, targetPage, hlRect);
+      final double barObstructionDoc =
+          _ttsBottomObstructionDoc(viewIndex, savedZoom);
+      final centering = BookNavigationHelper.computeZoomedTtsCentering(
+        wordCenterX: docRect.center.dx,
+        wordCenterY: docRect.center.dy,
+        currentCenterX: currentCenter.dx,
+        currentCenterY: currentCenter.dy,
+        viewportWidth: visibleRect.width,
+        pageLeft: pageLayout.left,
+        pageRight: pageLayout.right,
+        lineWidth: lineDocWidth,
+        viewportHeight: visibleRect.height,
+        pageTop: pageLayout.top,
+        pageBottom: pageLayout.bottom,
+        bottomObstruction: barObstructionDoc,
+        wordBottomY: docRect.bottom,
+        lineHeight: docRect.height,
+      );
+      target = Offset(centering.targetX, centering.targetY);
+    } else {
+      final double halfViewW = visibleRect.width > 0 ? visibleRect.width / 2.0 : 0.0;
+      final double halfViewH = visibleRect.height > 0 ? visibleRect.height / 2.0 : 0.0;
+      final double minX = pageLayout.left + halfViewW;
+      final double maxX = pageLayout.right - halfViewW;
+      final double targetX = minX <= maxX
+          ? currentCenter.dx.clamp(minX, maxX)
+          : pageLayout.center.dx;
+      final double minY = pageLayout.top + halfViewH;
+      final double maxY = pageLayout.bottom - halfViewH;
+      final double targetY = minY <= maxY ? minY : pageLayout.center.dy;
+      target = Offset(targetX, targetY);
+    }
+
+    if (mounted) {
+      setState(() {
+        if (viewIndex == 1) {
+          _currentPage = targetPage;
+        } else {
+          _currentPage2 = targetPage;
+        }
+      });
+    } else {
+      if (viewIndex == 1) {
+        _currentPage = targetPage;
+      } else {
+        _currentPage2 = targetPage;
+      }
+    }
+
+    final targetMatrix = ctrl.calcMatrixFor(target, zoom: savedZoom);
+    await ctrl.goTo(
+      targetMatrix,
+      duration: animate ? const Duration(milliseconds: 180) : Duration.zero,
+    );
+  }
+
+  double? _computeLineDocWidth(int viewIndex, int targetPage, PdfRect hlRect) {
     final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
     final raw = viewIndex == 1 ? _currentPdfRawText : _currentPdfRawText2;
+    if (!ctrl.isReady || raw == null || raw.charRects.isEmpty) return null;
+
+    final double wordCenterY = (hlRect.top + hlRect.bottom) / 2.0;
+    final double wordHeight = (hlRect.top - hlRect.bottom).abs().clamp(6.0, 24.0);
+    double lineMinLeft = hlRect.left;
+    double lineMaxRight = hlRect.right;
+    for (final r in raw.charRects) {
+      if (r.isEmpty) continue;
+      final double cy = (r.top + r.bottom) / 2.0;
+      if ((cy - wordCenterY).abs() <= wordHeight * 0.65) {
+        if (r.left < lineMinLeft) lineMinLeft = r.left;
+        if (r.right > lineMaxRight) lineMaxRight = r.right;
+      }
+    }
+    if (lineMaxRight > lineMinLeft) {
+      final lineDocRect = ctrl.calcRectForRectInsidePage(
+        pageNumber: targetPage,
+        rect: PdfRect(lineMinLeft, hlRect.top, lineMaxRight, hlRect.bottom),
+      );
+      return lineDocRect.width;
+    }
+    return null;
+  }
+
+  /// Returns the height of the floating black TTS control bar converted into
+  /// PDF document coordinates at [zoom], or `0.0` when the bar is not visible
+  /// for [viewIndex].
+  double _ttsBottomObstructionDoc(int viewIndex, double zoom) {
+    final tts = viewIndex == 1 ? _ttsService : _ttsService2;
+    final bool showBar = !_isFullScreen &&
+        tts.isSpeechActive &&
+        (!_splitView || _activeView == viewIndex);
+    if (!showBar || zoom <= 0) return 0.0;
+    return BookTtsService.floatingBarBottomInset(compact: _splitView) / zoom;
+  }
+
+  /// Centers the PDF viewport on the currently TTS-highlighted word in the given view,
+  /// preserving the user's active zoom level (including when zoomed horizontally).
+  void _centerPdfOnTtsWord(
+    int viewIndex, {
+    bool force = false,
+    double? preserveZoom,
+    Duration? duration,
+  }) {
+    final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
     final hlRect = viewIndex == 1 ? _ttsHighlightRect : _ttsHighlightRect2;
     final int targetPage = viewIndex == 1 ? _ttsHighlightPage : _ttsHighlightPage2;
 
@@ -366,33 +511,16 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
       pageNumber: targetPage,
       rect: hlRect,
     );
-
-    double? lineDocWidth;
-    if (raw != null && raw.charRects.isNotEmpty) {
-      final double wordCenterY = (hlRect.top + hlRect.bottom) / 2.0;
-      final double wordHeight = (hlRect.top - hlRect.bottom).abs().clamp(6.0, 24.0);
-      double lineMinLeft = hlRect.left;
-      double lineMaxRight = hlRect.right;
-      for (final r in raw.charRects) {
-        if (r.isEmpty) continue;
-        final double cy = (r.top + r.bottom) / 2.0;
-        if ((cy - wordCenterY).abs() <= wordHeight * 0.65) {
-          if (r.left < lineMinLeft) lineMinLeft = r.left;
-          if (r.right > lineMaxRight) lineMaxRight = r.right;
-        }
-      }
-      if (lineMaxRight > lineMinLeft) {
-        final lineDocRect = ctrl.calcRectForRectInsidePage(
-          pageNumber: targetPage,
-          rect: PdfRect(lineMinLeft, hlRect.top, lineMaxRight, hlRect.bottom),
-        );
-        lineDocWidth = lineDocRect.width;
-      }
-    }
+    final double? lineDocWidth = _computeLineDocWidth(viewIndex, targetPage, hlRect);
 
     final Rect pageLayout = pageLayouts[targetPage - 1];
     final Rect visibleRect = ctrl.visibleRect;
     final Offset currentCenter = ctrl.centerPosition;
+    final double effectiveZoom = preserveZoom ??
+        (viewIndex == 1 ? _userTtsZoom1 : _userTtsZoom2) ??
+        ctrl.currentZoom;
+    final double barObstructionDoc =
+        _ttsBottomObstructionDoc(viewIndex, effectiveZoom);
 
     final centering = BookNavigationHelper.computeZoomedTtsCentering(
       wordCenterX: docRect.center.dx,
@@ -406,16 +534,19 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
       viewportHeight: visibleRect.height,
       pageTop: pageLayout.top,
       pageBottom: pageLayout.bottom,
+      bottomObstruction: barObstructionDoc,
+      wordBottomY: docRect.bottom,
+      lineHeight: docRect.height,
     );
 
     if (force || centering.shouldMove) {
       final targetMatrix = ctrl.calcMatrixFor(
         Offset(centering.targetX, centering.targetY),
-        zoom: ctrl.currentZoom,
+        zoom: effectiveZoom,
       );
       ctrl.goTo(
         targetMatrix,
-        duration: const Duration(milliseconds: 200),
+        duration: duration ?? const Duration(milliseconds: 120),
       );
     }
   }
@@ -478,8 +609,9 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
     if (ctrl.isReady) {
       ctrl.invalidate();
       final bool isInteracting = viewIndex == 1 ? _isUserInteracting1 : _isUserInteracting2;
-      // Do not interrupt the user's zooming or scrolling mid-gesture.
-      if (!isInteracting && (forceCenter || visiblePage == targetPage)) {
+      final bool isFollowing = viewIndex == 1 ? _followTtsWord1 : _followTtsWord2;
+      // Do not interrupt free browsing/scrolling/zooming; auto-center only while following TTS.
+      if (forceCenter || (!isInteracting && isFollowing && visiblePage == targetPage)) {
         _centerPdfOnTtsWord(viewIndex, force: forceCenter);
       }
     }
@@ -705,6 +837,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
         restored.start,
         restored.end,
         viewIndex: viewIndex,
+        forceCenter: true,
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && tts.isSpeechActive) {
@@ -713,6 +846,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
             restored.start,
             restored.end,
             viewIndex: viewIndex,
+            forceCenter: true,
           );
         }
       });
@@ -809,6 +943,11 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
 
   Future<void> _startSpeechFromCurrentPage({int startOffset = 0, int viewIndex = 1, int? forcePage}) async {
     _setActiveView(viewIndex);
+    if (viewIndex == 1) {
+      _followTtsWord1 = true;
+    } else {
+      _followTtsWord2 = true;
+    }
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
     final int page = forcePage ?? _resolveTtsPdfPage(viewIndex);
     _updateCurrentPdfPageIfChanged(viewIndex, page);
@@ -838,8 +977,39 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
     );
   }
 
+  Future<void> _jumpToTtsWord(int viewIndex) async {
+    final tts = viewIndex == 1 ? _ttsService : _ttsService2;
+    if (!tts.isSpeechActive || tts.currentPageNumber < 1) return;
+    if (viewIndex == 1) {
+      _followTtsWord1 = true;
+    } else {
+      _followTtsWord2 = true;
+    }
+    final int ttsPage = tts.currentPageNumber;
+    final int visPage = viewIndex == 1 ? _currentPage : _currentPage2;
+    final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
+    final double? savedZoom =
+        (viewIndex == 1 ? _userTtsZoom1 : _userTtsZoom2) ??
+            (ctrl.isReady ? ctrl.currentZoom : null);
+    if (ttsPage != visPage && ctrl.isReady) {
+      await _goToTtsPagePreservingZoom(viewIndex, ttsPage);
+    }
+    if (!mounted) return;
+    _centerPdfOnTtsWord(
+      viewIndex,
+      force: true,
+      preserveZoom: savedZoom,
+      duration: Duration.zero,
+    );
+  }
+
   Future<void> _resumeSpeech([int viewIndex = 1]) async {
     _setActiveView(viewIndex);
+    if (viewIndex == 1) {
+      _followTtsWord1 = true;
+    } else {
+      _followTtsWord2 = true;
+    }
     final tts = viewIndex == 1 ? _ttsService : _ttsService2;
     if (tts.currentFullText.trim().isEmpty || tts.currentPageNumber < 1) {
       final int page = _resolveTtsPdfPage(viewIndex);
@@ -850,20 +1020,19 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
     final int ttsPage = tts.currentPageNumber;
     final int visPage = viewIndex == 1 ? _currentPage : _currentPage2;
     final ctrl = viewIndex == 1 ? _pdfController1 : _pdfController2;
+    final double? savedZoom =
+        (viewIndex == 1 ? _userTtsZoom1 : _userTtsZoom2) ??
+            (ctrl.isReady ? ctrl.currentZoom : null);
     if (ttsPage != visPage && ctrl.isReady) {
-      if (mounted) {
-        setState(() {
-          if (viewIndex == 1) {
-            _currentPage = ttsPage;
-          } else {
-            _currentPage2 = ttsPage;
-          }
-        });
-      }
-      await ctrl.goToPage(pageNumber: ttsPage);
+      await _goToTtsPagePreservingZoom(viewIndex, ttsPage);
     }
     if (!mounted) return;
-    _centerPdfOnTtsWord(viewIndex, force: true);
+    _centerPdfOnTtsWord(
+      viewIndex,
+      force: true,
+      preserveZoom: savedZoom,
+      duration: Duration.zero,
+    );
     await tts.resume();
   }
 
@@ -904,6 +1073,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _saveReadingPositionAndSpeechState();
+      IndexedBookScanner.exportReadBooksJson();
     } else if (state == AppLifecycleState.resumed) {
       BookTtsService.clearVoiceCache();
       _ttsService.clearMissingLanguageAlerts();
@@ -913,10 +1083,17 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
         final ctrl = viewIdx == 1 ? _pdfController1 : _pdfController2;
         if (tts.isSpeechActive && tts.currentPageNumber >= 1 && ctrl.isReady) {
           final visPage = viewIdx == 1 ? _currentPage : _currentPage2;
+          final double savedZoom = ctrl.currentZoom;
           if (visPage != tts.currentPageNumber) {
-            ctrl.goToPage(pageNumber: tts.currentPageNumber, duration: Duration.zero);
+            _goToTtsPagePreservingZoom(viewIdx, tts.currentPageNumber, animate: false);
+          } else {
+            _centerPdfOnTtsWord(
+              viewIdx,
+              force: true,
+              preserveZoom: savedZoom,
+              duration: Duration.zero,
+            );
           }
-          _centerPdfOnTtsWord(viewIdx, force: true);
         }
       }
     }
@@ -949,12 +1126,20 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
     _noticeTimer?.cancel();
   }
 
+  void _dismissSelectionPanel() {
+    _noticeTimer?.cancel();
+    setState(() {
+      _selectionPanelDismissed = true;
+    });
+  }
+
   void _resetSelection() {
     _noticeTimer?.cancel();
     _progressiveSelector.reset();
     _clearNativePdfSelectionAndToolbar();
     setState(() {
       _selectionNotice = null;
+      _selectionPanelDismissed = false;
       _progressiveResult = null;
       _lastSelectedText = '';
       _lastSelectedPdfPage = null;
@@ -1010,6 +1195,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
       _progressiveResult = result;
       _lastSelectedText = result.selectedText;
       _selectionNotice = result.noticeText;
+      _selectionPanelDismissed = false;
       _pdfSelectionHighlightPage = page;
       _pdfSelectionHighlightStart = result.startOffset;
       _pdfSelectionHighlightEnd = result.endOffset;
@@ -1091,6 +1277,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
       _selectionView = target;
       if (_splitView) _activeView = target;
       _selectionNotice = notice;
+      _selectionPanelDismissed = false;
       _progressiveResult = rangeRes ??
           ProgressiveSelectionResult(
             selectedText: clean,
@@ -1936,6 +2123,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
                           ),
                         IconButton(
                           icon: const Icon(Icons.close, size: 20),
+                          tooltip: 'Sulje',
                           onPressed: () => Navigator.pop(ctx),
                         ),
                       ],
@@ -2435,12 +2623,14 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
                       ),
                       IconButton(
                         icon: const Icon(Icons.arrow_upward),
+                        tooltip: 'Edellinen osuma',
                         onPressed: _textSearcher1.hasMatches
                             ? () => _textSearcher1.goToPrevMatch()
                             : null,
                       ),
                       IconButton(
                         icon: const Icon(Icons.arrow_downward),
+                        tooltip: 'Seuraava osuma',
                         onPressed: _textSearcher1.hasMatches
                             ? () => _textSearcher1.goToNextMatch()
                             : null,
@@ -2472,7 +2662,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
               ),
             ],
           ),
-          if (_progressiveResult != null)
+          if (_progressiveResult != null && !_selectionPanelDismissed)
             SelectionControlPanel(
               result: _progressiveResult,
               onUnitChanged: _changePdfSelectionUnit,
@@ -2545,9 +2735,9 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
                   _setAsMetaTitle(sel);
                 }
               },
-              onDismiss: _resetSelection,
+              onDismiss: _dismissSelectionPanel,
             )
-          else if (_selectionNotice != null)
+          else if (_selectionNotice != null && !_selectionPanelDismissed)
             SelectionNoticeOverlay(
               noticeText: _selectionNotice,
               onTap: () {
@@ -2583,7 +2773,10 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
 
           // In single-view mode show the bottom TTS bar; in split-view each pane renders its own bar
           if (!_isFullScreen && !_splitView)
-            _ttsService.buildBottomControlBar(onResume: () => _resumeSpeech(1)),
+            _ttsService.buildBottomControlBar(
+              onResume: () => _resumeSpeech(1),
+              onJumpToWord: () => _jumpToTtsWord(1),
+            ),
         ],
       ),
       ),
@@ -2718,31 +2911,91 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
                           initialPageNumber: viewIndex == 1 ? _currentPage : _currentPage2,
                           params: PdfViewerParams(
                             onInteractionStart: (_) {
+                              final double? z =
+                                  controller.isReady ? controller.currentZoom : null;
+                              final Offset? c =
+                                  controller.isReady ? controller.centerPosition : null;
                               if (viewIndex == 1) {
                                 _isUserInteracting1 = true;
+                                _gestureStartZoom1 = z;
+                                _gestureStartCenter1 = c;
                               } else {
                                 _isUserInteracting2 = true;
+                                _gestureStartZoom2 = z;
+                                _gestureStartCenter2 = c;
                               }
                             },
                             onInteractionEnd: (_) {
+                              final double? startZoom = viewIndex == 1
+                                  ? _gestureStartZoom1
+                                  : _gestureStartZoom2;
+                              final Offset? startCenter = viewIndex == 1
+                                  ? _gestureStartCenter1
+                                  : _gestureStartCenter2;
                               if (viewIndex == 1) {
                                 _isUserInteracting1 = false;
+                                _gestureStartZoom1 = null;
+                                _gestureStartCenter1 = null;
                               } else {
                                 _isUserInteracting2 = false;
+                                _gestureStartZoom2 = null;
+                                _gestureStartCenter2 = null;
                               }
                               if (controller.isReady) {
                                 controller.invalidate();
                               }
-                              // Only re-center on the spoken word after a gesture while actively playing;
-                              // in Pause and Stop states, scrolling and zooming remain completely free.
-                              if (viewTts.isPlaying) {
-                                final int visPage = viewIndex == 1 ? _currentPage : _currentPage2;
-                                if (visPage == viewTts.currentPageNumber) {
-                                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                                    if (mounted && viewTts.isPlaying) {
-                                      _centerPdfOnTtsWord(viewIndex, force: true);
+                              if (!controller.isReady) return;
+
+                              final double newZoom = controller.currentZoom;
+                              final double? prevSavedZoom =
+                                  viewIndex == 1 ? _userTtsZoom1 : _userTtsZoom2;
+                              final bool zoomChanged = (startZoom != null &&
+                                      (newZoom - startZoom).abs() > 0.01) ||
+                                  (startZoom == null &&
+                                      prevSavedZoom != null &&
+                                      (newZoom - prevSavedZoom).abs() > 0.01);
+
+                              // Compute pan distance in logical viewport pixels so the threshold
+                              // behaves identically at all zoom levels.
+                              final double panPixels = startCenter != null
+                                  ? (controller.centerPosition - startCenter).distance * newZoom
+                                  : 0.0;
+                              final bool pannedSignificantly = panPixels > 40.0;
+
+                              if (zoomChanged) {
+                                // Zooming updates the preferred TTS zoom and keeps line tracking
+                                // active on the spoken word (even if one finger lifts slightly late).
+                                if (viewIndex == 1) {
+                                  _userTtsZoom1 = newZoom;
+                                } else {
+                                  _userTtsZoom2 = newZoom;
+                                }
+                                if (viewTts.isPlaying) {
+                                  final int visPage = viewIndex == 1 ? _currentPage : _currentPage2;
+                                  if (visPage == viewTts.currentPageNumber) {
+                                    if (viewIndex == 1) {
+                                      _followTtsWord1 = true;
+                                    } else {
+                                      _followTtsWord2 = true;
                                     }
-                                  });
+                                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                                      if (mounted && viewTts.isPlaying) {
+                                        _centerPdfOnTtsWord(
+                                          viewIndex,
+                                          force: true,
+                                          preserveZoom: newZoom,
+                                        );
+                                      }
+                                    });
+                                  }
+                                }
+                              } else if (pannedSignificantly) {
+                                // Deliberate pan/scroll enables free browsing; Icons.my_location
+                                // jumps back to the spoken word without losing zoom.
+                                if (viewIndex == 1) {
+                                  _followTtsWord1 = false;
+                                } else {
+                                  _followTtsWord2 = false;
                                 }
                               }
                             },
@@ -2754,7 +3007,8 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
                             onGeneralTap: (context, tapController, details) {
                               if (details.type == PdfViewerGeneralTapType.tap) {
                                 if (details.tapOn == PdfViewerPart.selectedText) {
-                                  if (_progressiveResult == null && _lastSelectedText.isNotEmpty) {
+                                  if ((_progressiveResult == null || _selectionPanelDismissed) &&
+                                      _lastSelectedText.isNotEmpty) {
                                     _showSelectionNotice(_lastSelectedText, viewIndex: viewIndex);
                                   }
                                   return true;
@@ -3052,6 +3306,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> with WidgetsBindingObserv
                       compact: true,
                       viewLabel: 'N$viewIndex',
                       onResume: () => _resumeSpeech(viewIndex),
+                      onJumpToWord: () => _jumpToTtsWord(viewIndex),
                     ),
                 ],
               );

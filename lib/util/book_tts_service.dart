@@ -1785,6 +1785,7 @@ class BookTtsService {
                             ),
                           IconButton(
                             icon: const Icon(Icons.close, size: 20),
+                            tooltip: 'Sulje',
                             onPressed: () => Navigator.pop(ctx),
                           ),
                         ],
@@ -2319,12 +2320,18 @@ class BookTtsService {
     }
   }
 
+  /// Returns the approximate vertical height (in logical pixels) occupied by
+  /// the floating black TTS control bar from the bottom edge of its pane.
+  static double floatingBarBottomInset({required bool compact}) =>
+      compact ? 72.0 : 96.0;
+
   /// Builds the floating TTS control bar at the bottom of the page when speech is active or paused:
   /// - Top row: draggable speech position slider (0% - 100%) + active word
   /// - Bottom row: Backward (-3 words) | Play/Pause | Amber Speech settings/Rate | Stop | Forward (+3 words)
   /// Supports [compact] mode and [viewLabel] badge for per-view TTS controls in dual-view mode.
   Widget buildBottomControlBar({
     VoidCallback? onResume,
+    VoidCallback? onJumpToWord,
     bool compact = false,
     String? viewLabel,
   }) {
@@ -2348,11 +2355,11 @@ class BookTtsService {
                 builder: (ctx, setBarState) {
                   return Container(
                     padding: compact
-                        ? const EdgeInsets.fromLTRB(10, 4, 10, 2)
-                        : const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                        ? const EdgeInsets.fromLTRB(8, 2, 8, 2)
+                        : const EdgeInsets.fromLTRB(10, 4, 10, 2),
                     decoration: BoxDecoration(
                       color: Colors.black.withValues(alpha: 0.88),
-                      borderRadius: BorderRadius.circular(compact ? 14 : 18),
+                      borderRadius: BorderRadius.circular(compact ? 12 : 16),
                       border: Border.all(
                         color: isPlaying
                             ? Colors.amberAccent.withValues(alpha: 0.65)
@@ -2407,43 +2414,46 @@ class BookTtsService {
                                   ),
                                 ),
                                 Expanded(
-                                  child: SliderTheme(
-                                    data: SliderTheme.of(context).copyWith(
-                                      trackHeight: compact ? 3.5 : 4.0,
-                                      activeTrackColor: Colors.amberAccent,
-                                      inactiveTrackColor: Colors.white24,
-                                      thumbColor: Colors.amber,
-                                      overlayColor: Colors.amber.withValues(alpha: 0.22),
-                                      thumbShape: RoundSliderThumbShape(
-                                        enabledThumbRadius: compact ? 6.5 : 8.0,
+                                  child: SizedBox(
+                                    height: compact ? 24 : 28,
+                                    child: SliderTheme(
+                                      data: SliderTheme.of(context).copyWith(
+                                        trackHeight: compact ? 3.0 : 3.5,
+                                        activeTrackColor: Colors.amberAccent,
+                                        inactiveTrackColor: Colors.white24,
+                                        thumbColor: Colors.amber,
+                                        overlayColor: Colors.amber.withValues(alpha: 0.22),
+                                        thumbShape: RoundSliderThumbShape(
+                                          enabledThumbRadius: compact ? 6.0 : 7.0,
+                                        ),
+                                        overlayShape: RoundSliderOverlayShape(
+                                          overlayRadius: compact ? 11.0 : 13.0,
+                                        ),
                                       ),
-                                      overlayShape: RoundSliderOverlayShape(
-                                        overlayRadius: compact ? 12.0 : 15.0,
+                                      child: Slider(
+                                        value: sliderVal,
+                                        min: 0.0,
+                                        max: 1.0,
+                                        onChangeStart: (v) {
+                                          setBarState(() {
+                                            isDragging = true;
+                                            dragValue = v;
+                                          });
+                                        },
+                                        onChanged: (v) {
+                                          setBarState(() {
+                                            dragValue = v;
+                                          });
+                                          previewPositionByRatio(v);
+                                        },
+                                        onChangeEnd: (v) {
+                                          setBarState(() {
+                                            isDragging = false;
+                                            dragValue = v;
+                                          });
+                                          seekToRatio(v);
+                                        },
                                       ),
-                                    ),
-                                    child: Slider(
-                                      value: sliderVal,
-                                      min: 0.0,
-                                      max: 1.0,
-                                      onChangeStart: (v) {
-                                        setBarState(() {
-                                          isDragging = true;
-                                          dragValue = v;
-                                        });
-                                      },
-                                      onChanged: (v) {
-                                        setBarState(() {
-                                          dragValue = v;
-                                        });
-                                        previewPositionByRatio(v);
-                                      },
-                                      onChangeEnd: (v) {
-                                        setBarState(() {
-                                          isDragging = false;
-                                          dragValue = v;
-                                        });
-                                        seekToRatio(v);
-                                      },
                                     ),
                                   ),
                                 ),
@@ -2472,69 +2482,137 @@ class BookTtsService {
                             );
                           },
                         ),
-                        // 2. Control buttons: Backward | Play/Pause | Amber Speech rate & Language | Stop | Forward
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: [
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
-                              tooltip: '3 sanaa taaksepäin',
-                              onPressed: () => jumpWords(-3),
-                            ),
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              icon: Icon(
-                                isPlaying
-                                    ? Icons.pause_circle_filled
-                                    : Icons.play_circle_filled,
-                                color: isPlaying ? Colors.lightBlueAccent : Colors.lightGreenAccent,
-                                size: 28,
+                        // 2. Compact control buttons: Backward | Play/Pause | Speech settings | Jump to word | Stop | Forward
+                        SizedBox(
+                          height: compact ? 30 : 34,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                            children: [
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: BoxConstraints(
+                                  minWidth: compact ? 32 : 36,
+                                  minHeight: compact ? 28 : 32,
+                                ),
+                                style: IconButton.styleFrom(
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: Icon(
+                                  Icons.arrow_back,
+                                  color: Colors.white,
+                                  size: compact ? 19 : 21,
+                                ),
+                                tooltip: '3 sanaa taaksepäin',
+                                onPressed: () => jumpWords(-3),
                               ),
-                              tooltip: isPlaying ? 'Tauko (Pause)' : 'Jatka puhetta (Play)',
-                              onPressed: () {
-                                if (isPlaying) {
-                                  pause();
-                                } else if (onResume != null) {
-                                  onResume();
-                                } else {
-                                  resume();
-                                }
-                              },
-                            ),
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(
-                                Icons.record_voice_over,
-                                color: Colors.amberAccent,
-                                size: 26,
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: BoxConstraints(
+                                  minWidth: compact ? 32 : 36,
+                                  minHeight: compact ? 28 : 32,
+                                ),
+                                style: IconButton.styleFrom(
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: Icon(
+                                  isPlaying
+                                      ? Icons.pause_circle_filled
+                                      : Icons.play_circle_filled,
+                                  color: isPlaying ? Colors.lightBlueAccent : Colors.lightGreenAccent,
+                                  size: compact ? 23 : 26,
+                                ),
+                                tooltip: isPlaying ? 'Tauko (Pause)' : 'Jatka puhetta (Play)',
+                                onPressed: () {
+                                  if (isPlaying) {
+                                    pause();
+                                  } else if (onResume != null) {
+                                    onResume();
+                                  } else {
+                                    resume();
+                                  }
+                                },
                               ),
-                              tooltip: 'Puhenopeus, kieli ja äänipaketit',
-                              onPressed: () async {
-                                final valittu = await openLanguageMenu(context);
-                                if (valittu != null && context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('Puhekieleksi asetettu: $valittu'),
-                                      duration: const Duration(seconds: 2),
-                                    ),
-                                  );
-                                }
-                              },
-                            ),
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.stop_circle, color: Colors.redAccent, size: 26),
-                              tooltip: 'Pysäytä puhe (Stop)',
-                              onPressed: () => stop(),
-                            ),
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.arrow_forward, color: Colors.white, size: 22),
-                              tooltip: '3 sanaa eteenpäin',
-                              onPressed: () => jumpWords(3),
-                            ),
-                          ],
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: BoxConstraints(
+                                  minWidth: compact ? 32 : 36,
+                                  minHeight: compact ? 28 : 32,
+                                ),
+                                style: IconButton.styleFrom(
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: Icon(
+                                  Icons.record_voice_over,
+                                  color: Colors.amberAccent,
+                                  size: compact ? 21 : 23,
+                                ),
+                                tooltip: 'Puhenopeus, kieli ja äänipaketit',
+                                onPressed: () async {
+                                  final valittu = await openLanguageMenu(context);
+                                  if (valittu != null && context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Puhekieleksi asetettu: $valittu'),
+                                        duration: const Duration(seconds: 2),
+                                      ),
+                                    );
+                                  }
+                                },
+                              ),
+                              if (onJumpToWord != null)
+                                IconButton(
+                                  padding: EdgeInsets.zero,
+                                  constraints: BoxConstraints(
+                                    minWidth: compact ? 32 : 36,
+                                    minHeight: compact ? 28 : 32,
+                                  ),
+                                  style: IconButton.styleFrom(
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  icon: Icon(
+                                    Icons.my_location,
+                                    color: Colors.cyanAccent,
+                                    size: compact ? 19 : 21,
+                                  ),
+                                  tooltip: 'Siirry TTS-sanaan',
+                                  onPressed: onJumpToWord,
+                                ),
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: BoxConstraints(
+                                  minWidth: compact ? 32 : 36,
+                                  minHeight: compact ? 28 : 32,
+                                ),
+                                style: IconButton.styleFrom(
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: Icon(
+                                  Icons.stop_circle,
+                                  color: Colors.redAccent,
+                                  size: compact ? 22 : 24,
+                                ),
+                                tooltip: 'Pysäytä puhe (Stop)',
+                                onPressed: () => stop(),
+                              ),
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: BoxConstraints(
+                                  minWidth: compact ? 32 : 36,
+                                  minHeight: compact ? 28 : 32,
+                                ),
+                                style: IconButton.styleFrom(
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: Icon(
+                                  Icons.arrow_forward,
+                                  color: Colors.white,
+                                  size: compact ? 19 : 21,
+                                ),
+                                tooltip: '3 sanaa eteenpäin',
+                                onPressed: () => jumpWords(3),
+                              ),
+                            ],
+                          ),
                         ),
                         // 3. Active sleep timer indicator badge (if set)
                         ValueListenableBuilder<Duration?>(

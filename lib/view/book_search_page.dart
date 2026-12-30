@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/indexed_book_scanner.dart';
+import '../util/app_locale_service.dart';
 import '../util/book_search_service.dart';
 import '../util/book_storage_service.dart';
 import 'book_item_dialogs.dart';
@@ -35,6 +36,7 @@ class BookSearchPage extends StatefulWidget {
   final List<String> kaikkiKokoelmat;
   final ValueChanged<IndexedBook>? onKirjaPaivitetty;
   final ValueChanged<IndexedBook>? onKirjaPoistettu;
+  final ValueChanged<String>? onKokoelmaLuotu;
 
   const BookSearchPage({
     super.key,
@@ -42,6 +44,7 @@ class BookSearchPage extends StatefulWidget {
     this.kaikkiKokoelmat = const [],
     this.onKirjaPaivitetty,
     this.onKirjaPoistettu,
+    this.onKokoelmaLuotu,
   });
 
   @override
@@ -52,6 +55,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   final List<_SearchControlItem> _controls = [];
   int _nextControlId = 1;
   bool _caseSensitive = false;
+  bool _duplicatesMode = false;
 
   late List<IndexedBook> _allBooks;
   bool _searchPerformed = false;
@@ -156,8 +160,14 @@ class _BookSearchPageState extends State<BookSearchPage> {
       FocusScope.of(context).unfocus();
     }
     final criteria = _currentCriteria();
+    final List<IndexedBook> baseBooks = _duplicatesMode
+        ? BookSearchService.findDuplicatesByTitle(
+            _allBooks,
+            caseSensitive: _caseSensitive,
+          )
+        : _allBooks;
     final filtered = BookSearchService.filterBooks(
-      _allBooks,
+      baseBooks,
       criteria,
       caseSensitive: _caseSensitive,
     );
@@ -217,6 +227,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
     setState(() {
       _replaceControls([const BookSearchCriterion(field: BookMetaField.title)]);
       _caseSensitive = false;
+      _duplicatesMode = false;
       _searchPerformed = false;
       _loadedSavedCriteria = false;
       _results = [];
@@ -239,14 +250,67 @@ class _BookSearchPageState extends State<BookSearchPage> {
     Navigator.pop(context, book);
   }
 
+  final List<String> _extraCollections = [];
+
   List<String> _getCollectionsForEdit() {
-    final Set<String> all = {...widget.kaikkiKokoelmat};
+    final Set<String> all = {...widget.kaikkiKokoelmat, ..._extraCollections};
     for (final b in _allBooks) {
       all.addAll(b.collections);
     }
     final list = all.where((s) => s.trim().isNotEmpty).toList()
       ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     return list;
+  }
+
+  Future<void> _showNewCollectionDialog() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Uusi kokoelma / hylly'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'Esim. Tekniikka, Romaanit...',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Peruuta')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Lisää'),
+          ),
+        ],
+      ),
+    );
+    Future.delayed(const Duration(milliseconds: 250), ctrl.dispose);
+    if (name != null && name.isNotEmpty && mounted) {
+      if (!_extraCollections.contains(name)) {
+        setState(() {
+          _extraCollections.add(name);
+        });
+      }
+      widget.onKokoelmaLuotu?.call(name);
+    }
+  }
+
+  Future<void> _showAddToCollectionMenu(IndexedBook book) async {
+    await BookItemDialogs.showAddToCollectionMenu(
+      context: context,
+      book: book,
+      collections: _getCollectionsForEdit(),
+      onEdit: () => _editBookMetadata(book),
+      onCreateNewCollection: _showNewCollectionDialog,
+      onBookUpdated: () {
+        if (mounted) {
+          setState(() {});
+        }
+        widget.onKirjaPaivitetty?.call(book);
+      },
+    );
   }
 
   Future<void> _editBookMetadata(IndexedBook book) async {
@@ -265,6 +329,56 @@ class _BookSearchPageState extends State<BookSearchPage> {
   }
 
   Future<void> _confirmAndDeleteBook(IndexedBook book) async {
+    if (_duplicatesMode) {
+      final bool? confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dlgCtx) => AlertDialog(
+          title: const Text('Poista duplikaattikirja?'),
+          content: Text(
+            'Haluatko poistaa kirjan "${book.title}" (${book.isPdf ? 'PDF' : 'EPUB'})?\n\n'
+            'Kirjan metatiedot säilytetään tilassa "Käyttäjän poistama", eikä sitä ladata enää uutena kirjana ennen kuin metatiedot poistetaan "Poistetut kirjat" -näkymästä.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dlgCtx, false),
+              child: const Text('Peruuta'),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                foregroundColor: Colors.white,
+              ),
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('Poista'),
+              onPressed: () => Navigator.pop(dlgCtx, true),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await IndexedBookScanner.markBookDeletedByUser(book);
+      if (!mounted) return;
+      setState(() {
+        _allBooks.removeWhere((b) => b.path == book.path);
+        if (_expandedBookPath == book.path) {
+          _expandedBookPath = null;
+        }
+      });
+      _performSearch(hideKeyboard: false);
+      widget.onKirjaPoistettu?.call(book);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Duplikaatti "${book.title}" poistettu (metatiedot säilytetty tilassa "Käyttäjän poistama").',
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+      return;
+    }
+
     final bool deleted = await BookItemDialogs.vahvistaJaPoistaKirja(
       context,
       book,
@@ -285,11 +399,78 @@ class _BookSearchPageState extends State<BookSearchPage> {
     widget.onKirjaPoistettu?.call(book);
   }
 
-  String _formatTimestamp(int timestampMs) {
-    if (timestampMs <= 0) return 'Ei vielä luettu';
-    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
-    String pad(int n) => n.toString().padLeft(2, '0');
-    return '${pad(dt.day)}.${pad(dt.month)}.${dt.year} ${pad(dt.hour)}:${pad(dt.minute)}';
+  void _openDeletedBooksPage() {
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => const DeletedBooksPage(),
+      ),
+    );
+  }
+
+  Future<void> _openManuallyImportedBooksPage() async {
+    final selected = await Navigator.push<IndexedBook>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => ManuallyImportedBooksPage(
+          books: _allBooks,
+          kaikkiKokoelmat: _getCollectionsForEdit(),
+          onBookUpdated: (updated) {
+            final idx = _allBooks.indexWhere((b) => b.path == updated.path);
+            if (idx != -1) {
+              _allBooks[idx] = updated;
+            }
+            widget.onKirjaPaivitetty?.call(updated);
+            if (mounted && _searchPerformed) {
+              _performSearch(hideKeyboard: false);
+            }
+          },
+          onBookDeleted: (deleted) {
+            if (mounted) {
+              setState(() {
+                _allBooks.removeWhere((b) => b.path == deleted.path);
+                _results.removeWhere((b) => b.path == deleted.path);
+                if (_expandedBookPath == deleted.path) {
+                  _expandedBookPath = null;
+                }
+              });
+              BookSearchService.saveToSession(
+                ehdot: _currentCriteria(),
+                caseSensitive: _caseSensitive,
+                tulokset: _results,
+              );
+            }
+            widget.onKirjaPoistettu?.call(deleted);
+          },
+        ),
+      ),
+    );
+    if (selected != null && mounted) {
+      Navigator.pop(context, selected);
+    }
+  }
+
+  Future<void> _exportReadBooksJson() async {
+    final written = await IndexedBookScanner.exportReadBooksJson();
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (written != null && written.isNotEmpty) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Tallennettu: ${IndexedBookScanner.readBooksFileName}'),
+          backgroundColor: Colors.green.shade700,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } else {
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text('Tiedoston read_books.json kirjoitus epäonnistui.'),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   Widget _buildSearchControl(int index, _SearchControlItem item) {
@@ -408,301 +589,22 @@ class _BookSearchPageState extends State<BookSearchPage> {
     );
   }
 
-  Widget _buildSmallCover(IndexedBook book) {
-    final String? cachedThumb = book.getCachedThumbnailPath();
-    if (cachedThumb != null && File(cachedThumb).existsSync()) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(4),
-        child: Image.file(
-          File(cachedThumb),
-          width: 40,
-          height: 54,
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => _buildDefaultIcon(book),
-        ),
-      );
-    }
-    return _buildDefaultIcon(book);
-  }
-
-  Widget _buildDefaultIcon(IndexedBook book) {
-    return Container(
-      width: 40,
-      height: 54,
-      decoration: BoxDecoration(
-        color: book.isPdf ? Colors.red.shade50 : Colors.green.shade50,
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(
-          color: book.isPdf ? Colors.red.shade200 : Colors.green.shade200,
-        ),
-      ),
-      child: Center(
-        child: Icon(
-          book.isPdf ? Icons.picture_as_pdf : Icons.menu_book,
-          size: 22,
-          color: book.isPdf ? Colors.red.shade700 : Colors.green.shade700,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMetadataRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2.5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 112,
-            child: Text(
-              '$label:',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: Colors.blueGrey.shade700,
-              ),
-            ),
-          ),
-          Expanded(
-            child: SelectableText(
-              value.isNotEmpty ? value : '—',
-              style: const TextStyle(fontSize: 12.5, color: Colors.black87),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMetadataPanel(IndexedBook book) {
-    final String seriesText = book.series.isNotEmpty
-        ? (book.seriesNumber.isNotEmpty
-            ? '${book.series} (#${book.seriesNumber})'
-            : book.series)
-        : '—';
-    final String publishText = [
-      if (book.publishYear > 0) book.publishYear.toString(),
-      if (book.publishDateText.isNotEmpty &&
-          book.publishDateText != 'Tuntematon' &&
-          book.publishDateText != book.publishYear.toString())
-        book.publishDateText,
-    ].join(' • ');
-    final String fileName = BookStorageService.extractFileName(book.path);
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: Colors.blue.shade50.withValues(alpha: 0.55),
-        border: Border(
-          top: BorderSide(color: Colors.blue.shade100),
-        ),
-        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(10)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildMetadataRow('Nimike', book.title),
-          _buildMetadataRow('Kirjailija', book.author),
-          _buildMetadataRow('Kustantaja', book.publisher),
-          _buildMetadataRow('Sarja', seriesText),
-          _buildMetadataRow(
-            'Julkaisu',
-            publishText.isNotEmpty ? publishText : 'Tuntematon',
-          ),
-          _buildMetadataRow(
-            'Tagit / Aiheet',
-            book.tags.isNotEmpty ? book.tags.join(', ') : '—',
-          ),
-          if (book.description.isNotEmpty)
-            _buildMetadataRow('Kuvaus', book.description),
-          if (book.languages.isNotEmpty)
-            _buildMetadataRow('Kieli', book.languages.join(', ')),
-          if (book.isbn.isNotEmpty)
-            _buildMetadataRow('ISBN', book.isbn),
-          if (book.rating != null)
-            _buildMetadataRow('Arvosana', '${book.rating} / 5'),
-          _buildMetadataRow(
-            'Metatietolähde',
-            book.metadataSource == 'calibre'
-                ? 'calibre_metadata.json'
-                : (book.metadataSource == 'custom' ? 'Oma muokkaus' : 'Kirjatiedosto'),
-          ),
-          _buildMetadataRow('Tiedostomuoto', book.isPdf ? 'PDF' : 'EPUB'),
-          _buildMetadataRow(
-            'Lukukohta',
-            'Sivu ${book.lastReadPage} (${_formatTimestamp(book.lastReadTimestamp)})',
-          ),
-          _buildMetadataRow('Tiedosto', fileName),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Icon(Icons.touch_app, size: 14, color: Colors.blue.shade700),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  'Pitkä painallus rivillä avaa kirjan lukemista varten',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontStyle: FontStyle.italic,
-                    color: Colors.blue.shade800,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildResultRow(IndexedBook book) {
     final bool isExpanded = _expandedBookPath == book.path;
-    return Card(
+    return _BookSearchStyleCard(
       key: ValueKey('search_result_${book.path}'),
-      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      elevation: isExpanded ? 2.5 : 1,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
-          color: isExpanded ? Colors.blueAccent : Colors.grey.shade300,
-          width: isExpanded ? 1.4 : 0.8,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            borderRadius: isExpanded
-                ? const BorderRadius.vertical(top: Radius.circular(10))
-                : BorderRadius.circular(10),
-            onTap: () {
-              // Short tap expands/collapses the book metadata below the selected row
-              setState(() {
-                _expandedBookPath = isExpanded ? null : book.path;
-              });
-            },
-            onLongPress: () => _openBookForReading(book),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                children: [
-                  _buildSmallCover(book),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          book.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          book.author,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: Colors.grey.shade700,
-                          ),
-                        ),
-                        if (book.series.isNotEmpty || book.publishYear > 0) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            [
-                              if (book.series.isNotEmpty)
-                                book.seriesNumber.isNotEmpty
-                                    ? '${book.series} #${book.seriesNumber}'
-                                    : book.series,
-                              if (book.publishYear > 0) '${book.publishYear}',
-                            ].join(' • '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Colors.blueGrey.shade600,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                            style: IconButton.styleFrom(
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            icon: Icon(Icons.edit_outlined, size: 18, color: Colors.blue.shade700),
-                            tooltip: 'Muokkaa kirjan metatietoja',
-                            onPressed: () => _editBookMetadata(book),
-                          ),
-                          const SizedBox(width: 2),
-                          IconButton(
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                            style: IconButton.styleFrom(
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            icon: Icon(Icons.delete_outline, size: 18, color: Colors.red.shade400),
-                            tooltip: 'Poista kirja laitteelta',
-                            onPressed: () => _confirmAndDeleteBook(book),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: book.isPdf ? Colors.red.shade50 : Colors.green.shade50,
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(
-                                color: book.isPdf ? Colors.red.shade200 : Colors.green.shade200,
-                              ),
-                            ),
-                            child: Text(
-                              book.isPdf ? 'PDF' : 'EPUB',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: book.isPdf ? Colors.red.shade800 : Colors.green.shade800,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            isExpanded ? Icons.expand_less : Icons.expand_more,
-                            color: isExpanded ? Colors.blueAccent : Colors.grey.shade600,
-                            size: 20,
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (isExpanded) _buildMetadataPanel(book),
-        ],
-      ),
+      book: book,
+      isExpanded: isExpanded,
+      onToggleExpand: () {
+        // Short tap expands/collapses the book metadata below the selected row
+        setState(() {
+          _expandedBookPath = isExpanded ? null : book.path;
+        });
+      },
+      onOpenBook: () => _openBookForReading(book),
+      onLongPress: () => _showAddToCollectionMenu(book),
+      onEdit: () => _editBookMetadata(book),
+      onDelete: () => _confirmAndDeleteBook(book),
     );
   }
 
@@ -718,12 +620,20 @@ class _BookSearchPageState extends State<BookSearchPage> {
             Navigator.pop(context);
           },
         ),
-        title: const Text(
-          'Hae kirjoista',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        title: ValueListenableBuilder<String>(
+          valueListenable: AppLocaleService.effectiveLangNotifier,
+          builder: (context, activeLang, _) => Text(
+            AppLocaleService.t('searchPageTitle', activeLang),
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+          ),
         ),
         backgroundColor: Colors.blueAccent,
         actions: [
+          IconButton(
+            icon: const Icon(Icons.sync, color: Colors.white),
+            tooltip: AppLocaleService.t('exportReadBooksTooltip'),
+            onPressed: _exportReadBooksJson,
+          ),
           IconButton(
             icon: Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -749,6 +659,37 @@ class _BookSearchPageState extends State<BookSearchPage> {
               });
               _updateOnCriteriaChange();
             },
+          ),
+          IconButton(
+            icon: Container(
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: _duplicatesMode ? Colors.amberAccent : Colors.white24,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Icon(
+                Icons.copy_all,
+                size: 20,
+                color: _duplicatesMode ? Colors.black87 : Colors.white,
+              ),
+            ),
+            tooltip: 'Hae duplikaateja',
+            onPressed: () {
+              setState(() {
+                _duplicatesMode = !_duplicatesMode;
+              });
+              _performSearch();
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.drive_folder_upload, color: Colors.white),
+            tooltip: 'Itse tuodut kirjat',
+            onPressed: _openManuallyImportedBooksPage,
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_sweep, color: Colors.white),
+            tooltip: 'Poistetut kirjat',
+            onPressed: _openDeletedBooksPage,
           ),
           IconButton(
             icon: const Icon(Icons.clear_all, color: Colors.white),
@@ -828,13 +769,17 @@ class _BookSearchPageState extends State<BookSearchPage> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      _searchPerformed
+                      _duplicatesMode
                           ? (_results.isEmpty
-                              ? 'Hakutulokset: 0 / ${widget.kirjat.length} kirjaa'
-                              : 'Hakutulokset: ${_results.length} / ${widget.kirjat.length} kirjaa • Napauta: metatiedot • Pitkä painallus: lue')
-                          : (_loadedSavedCriteria
-                              ? 'Aiemmat hakuehdot ladattu — paina Hae hakeaksesi ${widget.kirjat.length} kirjasta.'
-                              : 'Syötä hakuehdot tai paina Hae (${widget.kirjat.length} kirjaa kirjahyllyssä).'),
+                              ? 'Duplikaatit: 0 kirjaa (ei samannimisiä kirjoja hakuehdoilla)'
+                              : 'Duplikaatit: ${_results.length} kirjaa • Voit rajata hakuehdoilla tai poistaa duplikaatin')
+                          : (_searchPerformed
+                              ? (_results.isEmpty
+                                  ? 'Hakutulokset: 0 / ${widget.kirjat.length} kirjaa'
+                                  : 'Hakutulokset: ${_results.length} / ${widget.kirjat.length} kirjaa • Napauta: metatiedot • Pitkä painallus: lue')
+                              : (_loadedSavedCriteria
+                                  ? 'Aiemmat hakuehdot ladattu — paina Hae hakeaksesi ${widget.kirjat.length} kirjasta.'
+                                  : 'Syötä hakuehdot tai paina Hae (${widget.kirjat.length} kirjaa kirjahyllyssä).')),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -903,6 +848,678 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Page for browsing and managing user-deleted book metadata records.
+/// Deleting a record here permanently removes the block so the book can be loaded again.
+class DeletedBooksPage extends StatefulWidget {
+  const DeletedBooksPage({super.key});
+
+  @override
+  State<DeletedBooksPage> createState() => _DeletedBooksPageState();
+}
+
+class _DeletedBooksPageState extends State<DeletedBooksPage> {
+  List<IndexedBook> _deletedBooks = [];
+  bool _isLoading = true;
+  String? _expandedPath;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDeletedBooks();
+  }
+
+  Future<void> _loadDeletedBooks() async {
+    final list = await IndexedBookScanner.getDeletedBooks();
+    if (!mounted) return;
+    setState(() {
+      _deletedBooks = list;
+      _isLoading = false;
+    });
+  }
+
+  String _formatDate(int? ms) {
+    if (ms == null || ms <= 0) return 'Tuntematon';
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    String pad(int n) => n.toString().padLeft(2, '0');
+    return '${pad(dt.day)}.${pad(dt.month)}.${dt.year} ${pad(dt.hour)}:${pad(dt.minute)}';
+  }
+
+  Future<void> _confirmPermanentDelete(IndexedBook book) async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        title: const Text('Poista poistetun kirjan metatiedot?'),
+        content: Text(
+          'Haluatko poistaa kirjan "${book.title}" metatiedot pysyvästi?\n\n'
+          'Tämän jälkeen kirja voidaan ladata tai tuoda uudelleen uutena kirjana.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dlgCtx, false),
+            child: const Text('Peruuta'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.delete_forever, size: 18),
+            label: const Text('Poista metatiedot'),
+            onPressed: () => Navigator.pop(dlgCtx, true),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await IndexedBookScanner.permanentlyDeleteMetadata(book.path);
+    if (!mounted) return;
+    setState(() {
+      _deletedBooks.removeWhere((b) => b.path == book.path);
+      if (_expandedPath == book.path) _expandedPath = null;
+    });
+  }
+
+  Future<void> _exportDeletedBooksJson() async {
+    final writtenPath = await IndexedBookScanner.exportUserDeletedBooksJson();
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (writtenPath != null && writtenPath.isNotEmpty) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Tallennettu: ${IndexedBookScanner.userDeletedBooksFileName} (${_deletedBooks.length} kirjaa)',
+          ),
+          backgroundColor: Colors.green.shade700,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } else {
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text('Tiedoston user_deleted_books.json kirjoitus epäonnistui.'),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          'Poistetut kirjat (${_deletedBooks.length})',
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
+        iconTheme: const IconThemeData(color: Colors.white),
+        backgroundColor: Colors.blueGrey.shade700,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.save_alt, color: Colors.white),
+            tooltip: 'Kirjoita user_deleted_books.json /Books-hakemistoon',
+            onPressed: _exportDeletedBooksJson,
+          ),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _deletedBooks.isEmpty
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24.0),
+                    child: Text(
+                      'Ei käyttäjän poistamia kirjoja.',
+                      style: TextStyle(fontSize: 15, color: Colors.blueGrey),
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                  itemCount: _deletedBooks.length,
+                  itemBuilder: (context, index) {
+                    final book = _deletedBooks[index];
+                    final isExpanded = _expandedPath == book.path;
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: InkWell(
+                        onTap: () {
+                          setState(() {
+                            _expandedPath = isExpanded ? null : book.path;
+                          });
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    book.isPdf ? Icons.picture_as_pdf : Icons.menu_book,
+                                    color: book.isPdf ? Colors.red.shade400 : Colors.blueGrey,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          book.title,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 14.5,
+                                          ),
+                                        ),
+                                        Text(
+                                          '${book.author} • ${book.isPdf ? 'PDF' : 'EPUB'}'
+                                          '${book.publishYear > 0 ? ' • ${book.publishYear}' : ''}',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.grey.shade700,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Tila: Käyttäjän poistama (${_formatDate(book.deletedAtMs)})',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: Colors.orange.shade900,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_forever, color: Colors.redAccent),
+                                    tooltip: 'Poista metatiedot (sallii uudelleenlatauksen)',
+                                    onPressed: () => _confirmPermanentDelete(book),
+                                  ),
+                                ],
+                              ),
+                              if (isExpanded) ...[
+                                const Divider(height: 16),
+                                Text(
+                                  'Tiedosto: ${BookStorageService.extractFileName(book.path)}',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                if (book.publisher.isNotEmpty && book.publisher != 'Tuntematon')
+                                  Text('Kustantaja: ${book.publisher}', style: const TextStyle(fontSize: 12)),
+                                if (book.series.isNotEmpty)
+                                  Text(
+                                    'Sarja: ${book.series}${book.seriesNumber.isNotEmpty ? ' #${book.seriesNumber}' : ''}',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                if (book.isbn.isNotEmpty)
+                                  Text('ISBN: ${book.isbn}', style: const TextStyle(fontSize: 12)),
+                                if (book.tags.isNotEmpty)
+                                  Text('Tagit: ${book.tags.join(', ')}', style: const TextStyle(fontSize: 12)),
+                                if (book.description.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(book.description, style: const TextStyle(fontSize: 12)),
+                                ],
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}
+
+/// Page listing books that are not backed by `/Books/calibre_metadata.json`
+/// (manually imported or placed directly in `/Books`).
+class ManuallyImportedBooksPage extends StatefulWidget {
+  final List<IndexedBook> books;
+  final List<String> kaikkiKokoelmat;
+  final ValueChanged<IndexedBook>? onBookUpdated;
+  final ValueChanged<IndexedBook>? onBookDeleted;
+
+  const ManuallyImportedBooksPage({
+    super.key,
+    required this.books,
+    this.kaikkiKokoelmat = const [],
+    this.onBookUpdated,
+    this.onBookDeleted,
+  });
+
+  @override
+  State<ManuallyImportedBooksPage> createState() =>
+      _ManuallyImportedBooksPageState();
+}
+
+class _ManuallyImportedBooksPageState extends State<ManuallyImportedBooksPage> {
+  late final List<IndexedBook> _importedBooks;
+  String? _expandedPath;
+
+  @override
+  void initState() {
+    super.initState();
+    _importedBooks = widget.books
+        .where((b) =>
+            !b.isDeletedByUser &&
+            b.metadataSource != 'calibre' &&
+            b.bookUid.trim().isEmpty)
+        .toList()
+      ..sort((a, b) {
+        final tsCompare = b.fileAddedTimestamp.compareTo(a.fileAddedTimestamp);
+        if (tsCompare != 0) return tsCompare;
+        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      });
+  }
+
+  List<String> _getCollectionsForEdit() {
+    final Set<String> all = {...widget.kaikkiKokoelmat};
+    for (final b in _importedBooks) {
+      all.addAll(b.collections);
+    }
+    return all.where((s) => s.trim().isNotEmpty).toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  }
+
+  Future<void> _editBookMetadata(IndexedBook book) async {
+    final bool saved = await BookItemDialogs.naytaMuokkausDialogi(
+      context,
+      book,
+      kaikkiKokoelmat: _getCollectionsForEdit(),
+    );
+    if (!saved || !mounted) return;
+    setState(() {});
+    widget.onBookUpdated?.call(book);
+  }
+
+  Future<void> _confirmAndDeleteBook(IndexedBook book) async {
+    final bool deleted = await BookItemDialogs.vahvistaJaPoistaKirja(
+      context,
+      book,
+    );
+    if (!deleted || !mounted) return;
+    setState(() {
+      _importedBooks.removeWhere((b) => b.path == book.path);
+      if (_expandedPath == book.path) _expandedPath = null;
+    });
+    widget.onBookDeleted?.call(book);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          tooltip: 'Palaa hakuun',
+          onPressed: () => Navigator.pop(context),
+        ),
+        title: Text(
+          'Itse tuodut kirjat (${_importedBooks.length})',
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
+        iconTheme: const IconThemeData(color: Colors.white),
+        backgroundColor: Colors.blueGrey.shade700,
+      ),
+      body: _importedBooks.isEmpty
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24.0),
+                child: Text(
+                  'Ei itse tuotuja tai Calibren ulkopuolisia kirjoja.',
+                  style: TextStyle(fontSize: 15, color: Colors.blueGrey),
+                ),
+              ),
+            )
+          : ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              itemCount: _importedBooks.length,
+              itemBuilder: (context, index) {
+                final book = _importedBooks[index];
+                final isExpanded = _expandedPath == book.path;
+                return _BookSearchStyleCard(
+                  key: ValueKey('imported_result_${book.path}'),
+                  book: book,
+                  isExpanded: isExpanded,
+                  onToggleExpand: () {
+                    setState(() {
+                      _expandedPath = isExpanded ? null : book.path;
+                    });
+                  },
+                  onOpenBook: () => Navigator.pop(context, book),
+                  onLongPress: () => Navigator.pop(context, book),
+                  onEdit: () => _editBookMetadata(book),
+                  onDelete: () => _confirmAndDeleteBook(book),
+                );
+              },
+            ),
+    );
+  }
+}
+
+/// Shared book row + expandable metadata panel used by both [BookSearchPage]
+/// and [ManuallyImportedBooksPage].
+class _BookSearchStyleCard extends StatelessWidget {
+  final IndexedBook book;
+  final bool isExpanded;
+  final VoidCallback onToggleExpand;
+  final VoidCallback onOpenBook;
+  final VoidCallback onLongPress;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  const _BookSearchStyleCard({
+    super.key,
+    required this.book,
+    required this.isExpanded,
+    required this.onToggleExpand,
+    required this.onOpenBook,
+    required this.onLongPress,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  String _formatTimestamp(int timestampMs) {
+    if (timestampMs <= 0) return 'Ei vielä luettu';
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+    String pad(int n) => n.toString().padLeft(2, '0');
+    return '${pad(dt.day)}.${pad(dt.month)}.${dt.year} ${pad(dt.hour)}:${pad(dt.minute)}';
+  }
+
+  Widget _buildSmallCover() {
+    final String? cachedThumb = book.getCachedThumbnailPath();
+    if (cachedThumb != null && File(cachedThumb).existsSync()) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: Image.file(
+          File(cachedThumb),
+          width: 40,
+          height: 54,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _buildDefaultIcon(),
+        ),
+      );
+    }
+    return _buildDefaultIcon();
+  }
+
+  Widget _buildDefaultIcon() {
+    return Container(
+      width: 40,
+      height: 54,
+      decoration: BoxDecoration(
+        color: book.isPdf ? Colors.red.shade50 : Colors.green.shade50,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: book.isPdf ? Colors.red.shade200 : Colors.green.shade200,
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          book.isPdf ? Icons.picture_as_pdf : Icons.menu_book,
+          size: 22,
+          color: book.isPdf ? Colors.red.shade700 : Colors.green.shade700,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMetadataRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2.5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 112,
+            child: Text(
+              '$label:',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: Colors.blueGrey.shade700,
+              ),
+            ),
+          ),
+          Expanded(
+            child: SelectableText(
+              value.isNotEmpty ? value : '—',
+              style: const TextStyle(fontSize: 12.5, color: Colors.black87),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMetadataPanel() {
+    final String seriesText = book.series.isNotEmpty
+        ? (book.seriesNumber.isNotEmpty
+            ? '${book.series} (#${book.seriesNumber})'
+            : book.series)
+        : '—';
+    final String publishText = [
+      if (book.publishYear > 0) book.publishYear.toString(),
+      if (book.publishDateText.isNotEmpty &&
+          book.publishDateText != 'Tuntematon' &&
+          book.publishDateText != book.publishYear.toString())
+        book.publishDateText,
+    ].join(' • ');
+    final String fileName = BookStorageService.extractFileName(book.path);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: Colors.blue.shade50.withValues(alpha: 0.55),
+        border: Border(
+          top: BorderSide(color: Colors.blue.shade100),
+        ),
+        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(10)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ElevatedButton.icon(
+              icon: const Icon(Icons.menu_book, size: 18),
+              label: const Text('Avaa kirja lukuun'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.blueAccent,
+                foregroundColor: Colors.white,
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: onOpenBook,
+            ),
+          ),
+          _buildMetadataRow('Nimike', book.title),
+          _buildMetadataRow('Kirjailija', book.author),
+          _buildMetadataRow('Kustantaja', book.publisher),
+          _buildMetadataRow('Sarja', seriesText),
+          _buildMetadataRow(
+            'Julkaisu',
+            publishText.isNotEmpty ? publishText : 'Tuntematon',
+          ),
+          _buildMetadataRow(
+            'Tagit / Aiheet',
+            book.tags.isNotEmpty ? book.tags.join(', ') : '—',
+          ),
+          if (book.description.isNotEmpty)
+            _buildMetadataRow('Kuvaus', book.description),
+          if (book.languages.isNotEmpty)
+            _buildMetadataRow('Kieli', book.languages.join(', ')),
+          if (book.isbn.isNotEmpty)
+            _buildMetadataRow('ISBN', book.isbn),
+          if (book.rating != null)
+            _buildMetadataRow('Arvosana', '${book.rating} / 5'),
+          _buildMetadataRow(
+            'Metatietolähde',
+            book.metadataSource == 'calibre'
+                ? 'calibre_metadata.json'
+                : (book.metadataSource == 'custom' ? 'Oma muokkaus' : 'Kirjatiedosto'),
+          ),
+          _buildMetadataRow('Tiedostomuoto', book.isPdf ? 'PDF' : 'EPUB'),
+          _buildMetadataRow(
+            'Lukukohta',
+            'Sivu ${book.lastReadPage} (${_formatTimestamp(book.lastReadTimestamp)})',
+          ),
+          _buildMetadataRow('Tiedosto', fileName),
+          if (book.importedOriginalName.isNotEmpty)
+            _buildMetadataRow('Tuotu nimellä', book.importedOriginalName),
+          if (book.importedFromDir.isNotEmpty)
+            _buildMetadataRow('Tuotu hakemistosta', book.importedFromDir),
+          if (book.importedSourceUrl.isNotEmpty)
+            _buildMetadataRow('Tuontipolku / URL', book.importedSourceUrl),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      elevation: isExpanded ? 2.5 : 1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: isExpanded ? Colors.blueAccent : Colors.grey.shade300,
+          width: isExpanded ? 1.4 : 0.8,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: isExpanded
+                ? const BorderRadius.vertical(top: Radius.circular(10))
+                : BorderRadius.circular(10),
+            onTap: onToggleExpand,
+            onLongPress: onLongPress,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                children: [
+                  _buildSmallCover(),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          book.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          book.author,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: Colors.grey.shade700,
+                          ),
+                        ),
+                        if (book.series.isNotEmpty || book.publishYear > 0) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            [
+                              if (book.series.isNotEmpty)
+                                book.seriesNumber.isNotEmpty
+                                    ? '${book.series} #${book.seriesNumber}'
+                                    : book.series,
+                              if (book.publishYear > 0) '${book.publishYear}',
+                            ].join(' • '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.blueGrey.shade600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            style: IconButton.styleFrom(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: Icon(Icons.edit_outlined, size: 18, color: Colors.blue.shade700),
+                            tooltip: 'Muokkaa kirjan metatietoja',
+                            onPressed: onEdit,
+                          ),
+                          const SizedBox(width: 2),
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            style: IconButton.styleFrom(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: Icon(Icons.delete_outline, size: 18, color: Colors.red.shade400),
+                            tooltip: 'Poista kirja laitteelta',
+                            onPressed: onDelete,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: book.isPdf ? Colors.red.shade50 : Colors.green.shade50,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: book.isPdf ? Colors.red.shade200 : Colors.green.shade200,
+                              ),
+                            ),
+                            child: Text(
+                              book.isPdf ? 'PDF' : 'EPUB',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: book.isPdf ? Colors.red.shade800 : Colors.green.shade800,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            isExpanded ? Icons.expand_less : Icons.expand_more,
+                            color: isExpanded ? Colors.blueAccent : Colors.grey.shade600,
+                            size: 20,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (isExpanded) _buildMetadataPanel(),
         ],
       ),
     );

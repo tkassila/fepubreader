@@ -155,6 +155,7 @@ class TextActionHelper {
                   const Spacer(),
                   IconButton(
                     icon: const Icon(Icons.close, size: 20),
+                    tooltip: 'Sulje',
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
@@ -483,6 +484,7 @@ class _AiSearchSheetState extends State<AiSearchSheet> {
                         ),
                         IconButton(
                           icon: const Icon(Icons.close),
+                          tooltip: 'Sulje',
                           onPressed: () => Navigator.pop(sheetContext),
                         ),
                       ],

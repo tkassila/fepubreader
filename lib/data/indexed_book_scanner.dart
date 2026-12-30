@@ -290,6 +290,7 @@ class IndexedBook {
   bool isFavorite;        // Favorite
   bool isFinished;        // Finished reading
   List<String> collections; // User's custom collections / shelves
+  Map<String, int> collectionAddedTimestamps; // collectionName -> epoch ms when book was added
   String description;     // Book description (e.g. Calibre description)
   List<String> languages; // Book languages (e.g. ["fin"], ["eng"])
   String isbn;            // ISBN identifier (e.g. Calibre identifiers.isbn)
@@ -297,6 +298,11 @@ class IndexedBook {
   String metadataSource;  // 'calibre' | 'embedded' | 'custom'
   String calibreMetadataSha256; // Hash of Calibre record for fast change detection
   String bookUid;         // Calibre / sync bookUid identifier
+  bool isDeletedByUser;   // User deleted this book (keep metadata, block re-loading)
+  int? deletedAtMs;       // Timestamp when user marked the book deleted
+  String importedFromDir;      // Source directory path when manually imported
+  String importedOriginalName; // Original filename when manually imported
+  String importedSourceUrl;    // Full source path or URI (local, SAF, Drive, URL)
 
   IndexedBook({
     required this.title,
@@ -321,6 +327,7 @@ class IndexedBook {
     this.isFavorite = false,
     this.isFinished = false,
     this.collections = const [],
+    this.collectionAddedTimestamps = const {},
     this.description = '',
     this.languages = const [],
     this.isbn = '',
@@ -328,6 +335,11 @@ class IndexedBook {
     this.metadataSource = 'embedded',
     this.calibreMetadataSha256 = '',
     this.bookUid = '',
+    this.isDeletedByUser = false,
+    this.deletedAtMs,
+    this.importedFromDir = '',
+    this.importedOriginalName = '',
+    this.importedSourceUrl = '',
   });
 
   /// Cumulative reading progress from the start of the book to the current position (0.0 .. 1.0).
@@ -375,6 +387,8 @@ class IndexedBook {
     'isFavorite': isFavorite,
     'isFinished': isFinished,
     'collections': collections,
+    if (collectionAddedTimestamps.isNotEmpty)
+      'collectionAddedTimestamps': collectionAddedTimestamps,
     'description': description,
     'languages': languages,
     'isbn': isbn,
@@ -382,6 +396,11 @@ class IndexedBook {
     'metadataSource': metadataSource,
     'calibreMetadataSha256': calibreMetadataSha256,
     'bookUid': bookUid,
+    'isDeletedByUser': isDeletedByUser,
+    if (deletedAtMs != null) 'deletedAtMs': deletedAtMs,
+    if (importedFromDir.isNotEmpty) 'importedFromDir': importedFromDir,
+    if (importedOriginalName.isNotEmpty) 'importedOriginalName': importedOriginalName,
+    if (importedSourceUrl.isNotEmpty) 'importedSourceUrl': importedSourceUrl,
   };
 
   factory IndexedBook.fromJson(Map<String, dynamic> json) => IndexedBook(
@@ -415,6 +434,16 @@ class IndexedBook {
             .where((e) => e.isNotEmpty)
             .toList() ??
         const [],
+    collectionAddedTimestamps: (json['collectionAddedTimestamps'] is Map)
+        ? Map<String, int>.fromEntries(
+            (json['collectionAddedTimestamps'] as Map).entries.map(
+                  (e) => MapEntry(
+                    e.key.toString().trim(),
+                    (e.value as num?)?.toInt() ?? 0,
+                  ),
+                ),
+          )
+        : const {},
     description: TextEncodingHelper.fixEncodingErrors(json['description']?.toString() ?? ''),
     languages: (json['languages'] as List<dynamic>?)
             ?.map((e) => e.toString().trim())
@@ -428,6 +457,11 @@ class IndexedBook {
         : (json['hasCustomMetadata'] == true ? 'custom' : 'embedded'),
     calibreMetadataSha256: json['calibreMetadataSha256']?.toString().trim() ?? '',
     bookUid: json['bookUid']?.toString().trim() ?? '',
+    isDeletedByUser: json['isDeletedByUser'] == true,
+    deletedAtMs: (json['deletedAtMs'] as num?)?.toInt(),
+    importedFromDir: json['importedFromDir']?.toString().trim() ?? '',
+    importedOriginalName: json['importedOriginalName']?.toString().trim() ?? '',
+    importedSourceUrl: json['importedSourceUrl']?.toString().trim() ?? '',
   );
 
   /// Returns the cover image path synchronously from cache without disk or
@@ -646,6 +680,9 @@ class IndexedBookScanner {
       isFavorite: vanhaKirja?.isFavorite ?? false,
       isFinished: vanhaKirja?.isFinished ?? false,
       collections: vanhaKirja != null ? List<String>.from(vanhaKirja.collections) : const [],
+      collectionAddedTimestamps: vanhaKirja != null
+          ? Map<String, int>.from(vanhaKirja.collectionAddedTimestamps)
+          : const {},
       description: calibreMeta.description,
       languages: List<String>.from(calibreMeta.languages),
       isbn: calibreMeta.isbn,
@@ -653,6 +690,9 @@ class IndexedBookScanner {
       metadataSource: 'calibre',
       calibreMetadataSha256: calibreMeta.metadataSha256,
       bookUid: calibreMeta.bookUid,
+      importedFromDir: vanhaKirja?.importedFromDir ?? '',
+      importedOriginalName: vanhaKirja?.importedOriginalName ?? '',
+      importedSourceUrl: vanhaKirja?.importedSourceUrl ?? '',
     );
   }
 
@@ -854,6 +894,844 @@ class IndexedBookScanner {
     return removedCount;
   }
 
+  static const String userDeletedBooksFileName = 'user_deleted_books.json';
+  static const String readBooksFileName = 'read_books.json';
+  static const String _prefReadBooksLastUpdated = 'read_books_json_last_updated_at';
+  static const String userCollectionsPrefKey = 'user_book_collections_v1';
+  static const String collectionTimestampsPrefKey = 'user_book_collections_meta_v1';
+
+  /// Loads per-collection `updatedAt` timestamps (epoch ms) from SharedPreferences.
+  static Future<Map<String, int>> loadCollectionTimestamps() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(collectionTimestampsPrefKey);
+      if (raw == null || raw.isEmpty) return {};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return Map<String, int>.fromEntries(
+        decoded.entries
+            .map((e) => MapEntry(e.key.toString().trim(), (e.value as num?)?.toInt() ?? 0))
+            .where((e) => e.key.isNotEmpty),
+      );
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Persists per-collection `updatedAt` timestamps (epoch ms) to SharedPreferences.
+  static Future<void> saveCollectionTimestamps(Map<String, int> timestamps) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(collectionTimestampsPrefKey, jsonEncode(timestamps));
+    } catch (_) {}
+  }
+
+  /// Updates the `updatedAt` timestamp of [collectionName].
+  static Future<void> touchCollectionTimestamp(
+    String collectionName, {
+    int? timestampMs,
+  }) async {
+    final name = collectionName.trim();
+    if (name.isEmpty) return;
+    final map = await loadCollectionTimestamps();
+    map[name] = timestampMs ?? DateTime.now().millisecondsSinceEpoch;
+    await saveCollectionTimestamps(map);
+  }
+
+  /// Renames a collection entry in the persisted collection timestamp map.
+  static Future<void> renameCollectionTimestamp(String oldName, String newName) async {
+    final map = await loadCollectionTimestamps();
+    map.remove(oldName);
+    map[newName] = DateTime.now().millisecondsSinceEpoch;
+    await saveCollectionTimestamps(map);
+  }
+
+  /// Removes a deleted collection from the persisted collection timestamp map.
+  static Future<void> removeCollectionTimestamp(String name) async {
+    final map = await loadCollectionTimestamps();
+    if (map.remove(name) != null) {
+      await saveCollectionTimestamps(map);
+    }
+  }
+
+  /// Checks whether `/Books/read_books.json` has been updated since the last import,
+  /// and merges reading positions into the local index and `ReadingPositionService`:
+  /// 1) If the remote entry has a newer `lastReadTimestamp` AND a greater `lastReadPage`,
+  ///    the local reading position is updated.
+  /// 2) If the book exists locally without a reading position, the remote reading position
+  ///    is added locally.
+  static Future<int> importReadBooksJsonIfNewer({
+    String? directDirOverride,
+    bool ignoreStamp = false,
+  }) async {
+    final bool hasTarget = directDirOverride != null ||
+        BookStorageService.instance.isSafMode ||
+        BookStorageService.instance.directDirectoryPath.isNotEmpty;
+    if (!hasTarget) return 0;
+
+    try {
+      final String? filePath = await BookStorageService.instance.findBookByName(
+        readBooksFileName,
+        suoraPolkuOverride: directDirOverride,
+      );
+      if (filePath == null || filePath.isEmpty) return 0;
+
+      final bytes = await BookStorageService.instance.readBytes(filePath);
+      if (bytes.isEmpty) return 0;
+
+      final decoded = jsonDecode(utf8.decode(bytes));
+      if (decoded is! Map<String, dynamic>) return 0;
+      final List<dynamic> rawList =
+          (decoded['readBooks'] as List<dynamic>?) ?? const [];
+      final List<dynamic> rawCollections =
+          (decoded['collections'] as List<dynamic>?) ?? const [];
+      if (rawList.isEmpty && rawCollections.isEmpty) return 0;
+
+      final String remoteUpdatedAt = decoded['updatedAt']?.toString().trim() ?? '';
+      final int fileMtime = await BookStorageService.instance.getModifiedTime(filePath);
+      final String stamp = remoteUpdatedAt.isNotEmpty
+          ? '$remoteUpdatedAt|mtime:$fileMtime'
+          : 'mtime:$fileMtime';
+
+      SharedPreferences? prefs;
+      try {
+        prefs = await SharedPreferences.getInstance();
+      } catch (_) {}
+
+      final String? lastImportedStamp = prefs?.getString(_prefReadBooksLastUpdated);
+      if (!ignoreStamp && stamp.isNotEmpty && lastImportedStamp == stamp) {
+        return 0;
+      }
+
+      final List<IndexedBook> localIndex = await _readIndex();
+      if (localIndex.isEmpty) {
+        // Still persist any collection names even if no books are indexed locally yet.
+        final Set<String> incomingNames = {};
+        for (final item in rawCollections) {
+          if (item is Map<String, dynamic>) {
+            final name = item['name']?.toString().trim() ?? '';
+            if (name.isNotEmpty) incomingNames.add(name);
+          }
+        }
+        for (final item in rawList) {
+          if (item is Map<String, dynamic> && item['collections'] is List) {
+            for (final c in item['collections'] as List) {
+              final name = c?.toString().trim() ?? '';
+              if (name.isNotEmpty) incomingNames.add(name);
+            }
+          }
+        }
+        if (incomingNames.isNotEmpty) {
+          final List<String> userCollections =
+              List<String>.from(prefs?.getStringList(userCollectionsPrefKey) ?? const []);
+          bool addedAny = false;
+          for (final name in incomingNames) {
+            if (!userCollections.contains(name)) {
+              userCollections.add(name);
+              addedAny = true;
+            }
+          }
+          if (addedAny) {
+            userCollections.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+            await prefs?.setStringList(userCollectionsPrefKey, userCollections);
+            return incomingNames.length;
+          }
+        }
+        return 0;
+      }
+
+      final Map<String, IndexedBook> byUid = {};
+      final Map<String, IndexedBook> byFileName = {};
+      final Map<String, IndexedBook> byCanonical = {};
+      for (final book in localIndex) {
+        if (book.isDeletedByUser) continue;
+        if (book.bookUid.isNotEmpty) {
+          byUid[book.bookUid] = book;
+        }
+        final fn = BookStorageService.extractFileName(book.path).toLowerCase();
+        if (fn.isNotEmpty) {
+          byFileName[fn] = book;
+        }
+        byCanonical[BookStorageService.normalizeIdentifier(book.path)] = book;
+      }
+
+      int updatedCount = 0;
+      final List<({IndexedBook book, List<String> collections, int remoteTs})>
+          fallbackReadBookCollections = [];
+
+      for (final item in rawList) {
+        if (item is! Map<String, dynamic>) continue;
+        final String rUid = item['bookUid']?.toString().trim() ?? '';
+        final String rPath = item['path']?.toString().trim() ?? '';
+        final String rFileName = (item['fileName']?.toString().trim().isNotEmpty == true
+                ? item['fileName'].toString().trim()
+                : BookStorageService.extractFileName(rPath))
+            .toLowerCase();
+
+        IndexedBook? local;
+        if (rUid.isNotEmpty) local = byUid[rUid];
+        if (local == null && rFileName.isNotEmpty) local = byFileName[rFileName];
+        if (local == null && rPath.isNotEmpty) {
+          local = byCanonical[BookStorageService.normalizeIdentifier(rPath)];
+        }
+        if (local == null) continue;
+
+        final int remoteTs = (item['lastReadTimestamp'] as num?)?.toInt() ?? 0;
+
+        // Collect per-book collection names from readBooks entries so they are also
+        // imported when missing from the top-level `collections` array.
+        if (item['collections'] is List) {
+          final colNames = (item['collections'] as List)
+              .map((c) => c?.toString().trim() ?? '')
+              .where((c) => c.isNotEmpty)
+              .toList();
+          if (colNames.isNotEmpty) {
+            fallbackReadBookCollections.add((
+              book: local,
+              collections: colNames,
+              remoteTs: remoteTs,
+            ));
+          }
+        }
+
+        final int remotePage = (item['lastReadPage'] as num?)?.toInt() ?? 1;
+        final double remoteRatio =
+            (item['lastReadScrollRatio'] as num?)?.toDouble() ?? 0.0;
+        final int remoteTotal = (item['totalPages'] as num?)?.toInt() ?? 0;
+        final double remoteProgress =
+            (item['readProgressRatio'] as num?)?.toDouble() ?? -1.0;
+
+        final bool localMissingPos = local.lastReadTimestamp <= 0 &&
+            local.lastReadPage <= 1 &&
+            local.lastReadScrollRatio <= 0.0;
+        final bool remoteHasPos =
+            remoteTs > 0 || remotePage > 1 || remoteRatio > 0.0;
+
+        final bool shouldUpdate = (localMissingPos && remoteHasPos) ||
+            (remoteTs > local.lastReadTimestamp && remotePage > local.lastReadPage);
+
+        if (!shouldUpdate) continue;
+
+        local.lastReadPage = remotePage;
+        local.lastReadScrollRatio = remoteRatio;
+        local.lastReadTimestamp =
+            remoteTs > 0 ? remoteTs : DateTime.now().millisecondsSinceEpoch;
+        if (remoteTotal > 0 && local.totalPages <= 0) {
+          local.totalPages = remoteTotal;
+        }
+        if (remoteProgress >= 0.0) {
+          local.readProgressRatio = remoteProgress;
+        }
+        if (item['isFinished'] == true) {
+          local.isFinished = true;
+        }
+        if (item['isFavorite'] == true) {
+          local.isFavorite = true;
+        }
+
+        await ReadingPositionService.savePosition(
+          bookPath: local.path,
+          pageNumber: remotePage,
+          scrollOffsetRatio: remoteRatio,
+          isPdf: local.isPdf,
+        );
+        updatedCount++;
+      }
+
+      // Merge synced book collections from `collections` array in read_books.json
+      // (and any per-book `collections` in `readBooks` entries not covered there).
+      // Rule when both local and remote have the same collection name:
+      // take the book set from the collection with MORE books (on tie, prefer the
+      // newer collection `updatedAt` timestamp), keeping the latest per-book `addedAt`.
+      bool collectionsChanged = false;
+      final bool hasAnyCollections =
+          rawCollections.isNotEmpty || fallbackReadBookCollections.isNotEmpty;
+      if (hasAnyCollections) {
+        final List<String> userCollections =
+            List<String>.from(prefs?.getStringList(userCollectionsPrefKey) ?? const []);
+        final Map<String, int> colTimestamps = await loadCollectionTimestamps();
+        final Set<String> handledTopLevelCollections = {};
+
+        // Build local collection -> list of IndexedBooks map
+        final Map<String, List<IndexedBook>> localColBooks = {};
+        for (final book in localIndex) {
+          if (book.isDeletedByUser) continue;
+          for (final c in book.collections) {
+            final name = c.trim();
+            if (name.isEmpty) continue;
+            localColBooks.putIfAbsent(name, () => []).add(book);
+          }
+        }
+
+        final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        for (final item in rawCollections) {
+          if (item is! Map<String, dynamic>) continue;
+          final String colName = item['name']?.toString().trim() ?? '';
+          if (colName.isEmpty) continue;
+          handledTopLevelCollections.add(colName);
+
+          final int remoteUpdatedAt = (item['updatedAt'] as num?)?.toInt() ?? 0;
+          final List<dynamic> remoteBookItems =
+              (item['books'] as List<dynamic>?) ?? const [];
+
+          // Match remote books to local index books: bookUid -> fileName -> normalized path
+          final Map<String, int> remoteAddedByPath = {};
+          final Map<String, IndexedBook> matchedRemoteBooks = {};
+          for (final rb in remoteBookItems) {
+            if (rb is! Map<String, dynamic>) continue;
+            final String rUid = rb['bookUid']?.toString().trim() ?? '';
+            final String rPath = rb['path']?.toString().trim() ?? '';
+            final String rFileName = (rb['fileName']?.toString().trim().isNotEmpty == true
+                    ? rb['fileName'].toString().trim()
+                    : BookStorageService.extractFileName(rPath))
+                .toLowerCase();
+            final int addedAt = (rb['addedAt'] as num?)?.toInt() ?? 0;
+
+            IndexedBook? local;
+            if (rUid.isNotEmpty) local = byUid[rUid];
+            if (local == null && rFileName.isNotEmpty) local = byFileName[rFileName];
+            if (local == null && rPath.isNotEmpty) {
+              local = byCanonical[BookStorageService.normalizeIdentifier(rPath)];
+            }
+            if (local == null) continue;
+
+            matchedRemoteBooks[local.path] = local;
+            final int prevAdded = remoteAddedByPath[local.path] ?? 0;
+            if (addedAt > prevAdded) {
+              remoteAddedByPath[local.path] = addedAt;
+            }
+          }
+
+          final bool existsLocally =
+              userCollections.contains(colName) || localColBooks.containsKey(colName);
+          final List<IndexedBook> localBooks = localColBooks[colName] ?? const [];
+          final int localUpdatedAt = colTimestamps[colName] ?? 0;
+
+          if (!userCollections.contains(colName)) {
+            userCollections.add(colName);
+            collectionsChanged = true;
+          }
+
+          final bool useRemoteBookSet = !existsLocally ||
+              matchedRemoteBooks.length > localBooks.length ||
+              (matchedRemoteBooks.length == localBooks.length &&
+                  remoteUpdatedAt > localUpdatedAt);
+
+          if (useRemoteBookSet) {
+            // Remove books that were only in the local copy of this collection
+            for (final book in localBooks) {
+              if (!matchedRemoteBooks.containsKey(book.path)) {
+                book.collections = book.collections.where((c) => c != colName).toList();
+                final newTsMap = Map<String, int>.from(book.collectionAddedTimestamps)
+                  ..remove(colName);
+                book.collectionAddedTimestamps = newTsMap;
+                collectionsChanged = true;
+                updatedCount++;
+              }
+            }
+            // Add/update books from the remote copy of this collection
+            for (final entry in matchedRemoteBooks.entries) {
+              final book = entry.value;
+              final int remoteAdded = remoteAddedByPath[book.path] ?? 0;
+              final int localAdded = book.collectionAddedTimestamps[colName] ?? 0;
+              final int mergedAdded =
+                  (remoteAdded >= localAdded ? remoteAdded : localAdded) > 0
+                      ? (remoteAdded >= localAdded ? remoteAdded : localAdded)
+                      : (remoteUpdatedAt > 0 ? remoteUpdatedAt : nowMs);
+
+              if (!book.collections.contains(colName)) {
+                book.collections = [...book.collections, colName];
+                collectionsChanged = true;
+                updatedCount++;
+              }
+              if (book.collectionAddedTimestamps[colName] != mergedAdded) {
+                final newTsMap = Map<String, int>.from(book.collectionAddedTimestamps);
+                newTsMap[colName] = mergedAdded;
+                book.collectionAddedTimestamps = newTsMap;
+                collectionsChanged = true;
+                updatedCount++;
+              }
+            }
+          } else {
+            // Keep local book set, but update per-book addedAt when remote is newer
+            for (final book in localBooks) {
+              final int remoteAdded = remoteAddedByPath[book.path] ?? 0;
+              final int localAdded = book.collectionAddedTimestamps[colName] ?? 0;
+              if (remoteAdded > localAdded) {
+                final newTsMap = Map<String, int>.from(book.collectionAddedTimestamps);
+                newTsMap[colName] = remoteAdded;
+                book.collectionAddedTimestamps = newTsMap;
+                collectionsChanged = true;
+                updatedCount++;
+              }
+            }
+          }
+
+          final int mergedColTs =
+              remoteUpdatedAt > localUpdatedAt ? remoteUpdatedAt : localUpdatedAt;
+          if (mergedColTs > 0 && colTimestamps[colName] != mergedColTs) {
+            colTimestamps[colName] = mergedColTs;
+            collectionsChanged = true;
+          }
+        }
+
+        // Also import any collections listed only inside readBooks[i].collections
+        // (e.g. schemaVersion 1 or external sync tools that didn't rebuild top-level `collections`).
+        for (final entry in fallbackReadBookCollections) {
+          for (final colName in entry.collections) {
+            if (handledTopLevelCollections.contains(colName)) continue;
+
+            if (!userCollections.contains(colName)) {
+              userCollections.add(colName);
+              collectionsChanged = true;
+            }
+            if (!entry.book.collections.contains(colName)) {
+              entry.book.collections = [...entry.book.collections, colName];
+              final newTsMap =
+                  Map<String, int>.from(entry.book.collectionAddedTimestamps);
+              newTsMap.putIfAbsent(
+                colName,
+                () => entry.remoteTs > 0 ? entry.remoteTs : nowMs,
+              );
+              entry.book.collectionAddedTimestamps = newTsMap;
+              collectionsChanged = true;
+              updatedCount++;
+            }
+            if (!colTimestamps.containsKey(colName)) {
+              colTimestamps[colName] = entry.remoteTs > 0 ? entry.remoteTs : nowMs;
+              collectionsChanged = true;
+            }
+          }
+        }
+
+        if (collectionsChanged) {
+          userCollections.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+          await prefs?.setStringList(userCollectionsPrefKey, userCollections);
+          await saveCollectionTimestamps(colTimestamps);
+        }
+      }
+
+      if (updatedCount > 0) {
+        await _saveIndex(localIndex);
+      }
+      if (stamp.isNotEmpty) {
+        await prefs?.setString(_prefReadBooksLastUpdated, stamp);
+      }
+      debugPrint(
+        'Imported $readBooksFileName: readBooks=${rawList.length}, '
+        'collections=${rawCollections.length}, '
+        'fallbackCollections=${fallbackReadBookCollections.length}, '
+        'updated=$updatedCount, collectionsChanged=$collectionsChanged',
+      );
+      return updatedCount > 0 ? updatedCount : (collectionsChanged ? 1 : 0);
+    } catch (e) {
+      debugPrint('Failed to import $readBooksFileName: $e');
+      return 0;
+    }
+  }
+
+  /// Writes reading progress and status of all read/started books to `/Books/read_books.json`
+  /// so an external sync tool can propagate reading positions to other devices.
+  static Future<String?> exportReadBooksJson({
+    String? directDirOverride,
+  }) async {
+    final bool hasTarget = directDirOverride != null ||
+        BookStorageService.instance.isSafMode ||
+        BookStorageService.instance.directDirectoryPath.isNotEmpty;
+    if (!hasTarget) return null;
+
+    try {
+      final List<IndexedBook> allBooks = await _readIndex();
+      final List<Map<String, dynamic>> readEntries = [];
+
+      for (final book in allBooks) {
+        if (book.isDeletedByUser) continue;
+        final bool hasReadingActivity = book.lastReadTimestamp > 0 ||
+            book.lastReadPage > 1 ||
+            book.lastReadScrollRatio > 0.0 ||
+            book.readProgressRatio > 0.0 ||
+            book.isFinished ||
+            book.isFavorite ||
+            book.collections.isNotEmpty;
+        if (!hasReadingActivity) continue;
+
+        final fileName = BookStorageService.extractFileName(book.path);
+        readEntries.add({
+          if (book.bookUid.isNotEmpty) 'bookUid': book.bookUid,
+          'fileName': fileName,
+          'path': book.path,
+          'title': book.title,
+          'author': book.author,
+          'isPdf': book.isPdf,
+          'lastReadPage': book.lastReadPage,
+          'lastReadScrollRatio': book.lastReadScrollRatio,
+          'lastReadTimestamp': book.lastReadTimestamp,
+          'totalPages': book.totalPages,
+          'readProgressRatio': book.readProgressRatio,
+          'isFavorite': book.isFavorite,
+          'isFinished': book.isFinished,
+          'collections': book.collections,
+        });
+      }
+
+      readEntries.sort((a, b) => ((b['lastReadTimestamp'] as num?)?.toInt() ?? 0)
+          .compareTo((a['lastReadTimestamp'] as num?)?.toInt() ?? 0));
+
+      // Build collections array with per-collection `updatedAt` and per-book `addedAt`.
+      SharedPreferences? prefs;
+      try {
+        prefs = await SharedPreferences.getInstance();
+      } catch (_) {}
+      final List<String> savedCollectionNames =
+          prefs?.getStringList(userCollectionsPrefKey) ?? const [];
+      final Map<String, int> colTimestamps = await loadCollectionTimestamps();
+      final Map<String, List<Map<String, dynamic>>> colBooksMap = {};
+
+      for (final name in savedCollectionNames) {
+        final trimmed = name.trim();
+        if (trimmed.isNotEmpty) {
+          colBooksMap.putIfAbsent(trimmed, () => []);
+        }
+      }
+
+      for (final book in allBooks) {
+        if (book.isDeletedByUser) continue;
+        final fileName = BookStorageService.extractFileName(book.path);
+        for (final rawCol in book.collections) {
+          final colName = rawCol.trim();
+          if (colName.isEmpty) continue;
+          final int addedAt = book.collectionAddedTimestamps[colName] ?? 0;
+          colBooksMap.putIfAbsent(colName, () => []).add({
+            if (book.bookUid.isNotEmpty) 'bookUid': book.bookUid,
+            'fileName': fileName,
+            'path': book.path,
+            'addedAt': addedAt,
+          });
+        }
+      }
+
+      final List<Map<String, dynamic>> collectionEntries = [];
+      final sortedColNames = colBooksMap.keys.toList()
+        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      for (final colName in sortedColNames) {
+        final booksList = colBooksMap[colName]!;
+        booksList.sort((a, b) => ((b['addedAt'] as num?)?.toInt() ?? 0)
+            .compareTo((a['addedAt'] as num?)?.toInt() ?? 0));
+        int maxBookAddedAt = 0;
+        for (final b in booksList) {
+          final ts = (b['addedAt'] as num?)?.toInt() ?? 0;
+          if (ts > maxBookAddedAt) maxBookAddedAt = ts;
+        }
+        final int savedTs = colTimestamps[colName] ?? 0;
+        final int colUpdatedAt = savedTs > maxBookAddedAt ? savedTs : maxBookAddedAt;
+        collectionEntries.add({
+          'name': colName,
+          'updatedAt': colUpdatedAt,
+          'bookCount': booksList.length,
+          'books': booksList,
+        });
+      }
+
+      final payload = <String, dynamic>{
+        'schemaVersion': 2,
+        'updatedAt': DateTime.now().toUtc().toIso8601String(),
+        'count': readEntries.length,
+        'readBooks': readEntries,
+        'collections': collectionEntries,
+      };
+      final bytes = Uint8List.fromList(
+        utf8.encode(const JsonEncoder.withIndent('  ').convert(payload)),
+      );
+      return await BookStorageService.instance.writeBytes(
+        bytes,
+        readBooksFileName,
+        ylikirjoita: true,
+        suoraPolkuOverride: directDirOverride,
+      );
+    } catch (e) {
+      debugPrint('Failed to write $readBooksFileName: $e');
+      return null;
+    }
+  }
+
+  /// Writes metadata of user-deleted books to `/Books/user_deleted_books.json`.
+  /// When [extraDeletedBook] is provided (e.g. from `deleteSingleBook`), it is
+  /// merged alongside existing records so no previously deleted metadata is lost.
+  static Future<String?> exportUserDeletedBooksJson({
+    IndexedBook? extraDeletedBook,
+    String? removeBookPath,
+    String? removeBookUid,
+    String? directDirOverride,
+  }) async {
+    final bool hasTarget = directDirOverride != null ||
+        BookStorageService.instance.isSafMode ||
+        BookStorageService.instance.directDirectoryPath.isNotEmpty;
+    if (!hasTarget) return null;
+
+    try {
+      final List<IndexedBook> currentDeleted = await getDeletedBooks();
+      final Map<String, Map<String, dynamic>> byKey = {};
+
+      String keyFor(String path, String fileName, {String bookUid = ''}) {
+        final uid = bookUid.trim();
+        if (uid.isNotEmpty) return 'uid:$uid';
+        final fn = fileName.trim().toLowerCase();
+        if (fn.isNotEmpty) return fn;
+        return BookStorageService.normalizeIdentifier(path);
+      }
+
+      // Lazily load /Books/calibre_metadata.json only when an entry is missing bookUid
+      // so legacy deleted-book records get backfilled automatically before keying.
+      CalibreMetadataCatalog? calibreCatalog;
+      bool calibreCatalogLoaded = false;
+
+      Future<String> resolveBookUid(String currentUid, String fileName, String path) async {
+        final trimmed = currentUid.trim();
+        if (trimmed.isNotEmpty) return trimmed;
+        if (!calibreCatalogLoaded) {
+          calibreCatalogLoaded = true;
+          try {
+            final String? metaPath = await BookStorageService.instance.findBookByName(
+              CalibreMetadataService.metadataFileName,
+              suoraPolkuOverride: directDirOverride,
+            );
+            if (metaPath != null && metaPath.isNotEmpty) {
+              final metaBytes = await BookStorageService.instance.readBytes(metaPath);
+              if (metaBytes.isNotEmpty) {
+                calibreCatalog = CalibreMetadataService.parseJson(
+                  utf8.decode(metaBytes, allowMalformed: true),
+                );
+              }
+            }
+          } catch (_) {}
+        }
+        final lookupName = fileName.trim().isNotEmpty ? fileName.trim() : path;
+        final match = calibreCatalog?.findForBook(lookupName);
+        return match?.bookUid.trim() ?? '';
+      }
+
+      // 1. Load any existing entries from /Books/user_deleted_books.json so
+      // books deleted via deleteSingleBook are preserved across updates.
+      try {
+        final String? existingPath = await BookStorageService.instance.findBookByName(
+          userDeletedBooksFileName,
+          suoraPolkuOverride: directDirOverride,
+        );
+        if (existingPath != null && existingPath.isNotEmpty) {
+          final existingBytes = await BookStorageService.instance.readBytes(existingPath);
+          if (existingBytes.isNotEmpty) {
+            final decoded = jsonDecode(utf8.decode(existingBytes));
+            if (decoded is Map<String, dynamic> && decoded['deletedBooks'] is List) {
+              for (final item in decoded['deletedBooks'] as List) {
+                if (item is Map<String, dynamic>) {
+                  final path = item['path']?.toString() ?? '';
+                  final fn = item['fileName']?.toString() ??
+                      BookStorageService.extractFileName(path);
+                  final uid = await resolveBookUid(
+                    item['bookUid']?.toString() ?? '',
+                    fn,
+                    path,
+                  );
+                  if (path.isNotEmpty || fn.isNotEmpty || uid.isNotEmpty) {
+                    final copy = Map<String, dynamic>.from(item);
+                    if (uid.isNotEmpty) copy['bookUid'] = uid;
+                    byKey[keyFor(path, fn, bookUid: uid)] = copy;
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 2. Overlay current index entries marked isDeletedByUser = true
+      for (final book in currentDeleted) {
+        final fn = BookStorageService.extractFileName(book.path);
+        final uid = await resolveBookUid(book.bookUid, fn, book.path);
+        final map = book.toJson()
+          ..['fileName'] = fn
+          ..['isDeletedByUser'] = true
+          ..['deletedAtMs'] = book.deletedAtMs ?? DateTime.now().millisecondsSinceEpoch;
+        if (uid.isNotEmpty) map['bookUid'] = uid;
+        byKey[keyFor(book.path, fn, bookUid: uid)] = map;
+      }
+
+      // 3. Merge newly deleted book (e.g. from bookshelf deleteSingleBook)
+      if (extraDeletedBook != null) {
+        final fn = BookStorageService.extractFileName(extraDeletedBook.path);
+        final uid = await resolveBookUid(extraDeletedBook.bookUid, fn, extraDeletedBook.path);
+        final map = extraDeletedBook.toJson()
+          ..['fileName'] = fn
+          ..['isDeletedByUser'] = true
+          ..['deletedAtMs'] =
+              extraDeletedBook.deletedAtMs ?? DateTime.now().millisecondsSinceEpoch;
+        if (uid.isNotEmpty) map['bookUid'] = uid;
+        byKey[keyFor(extraDeletedBook.path, fn, bookUid: uid)] = map;
+      }
+
+      // 4. Remove permanently deleted metadata entry if requested
+      if ((removeBookPath != null && removeBookPath.isNotEmpty) ||
+          (removeBookUid != null && removeBookUid.trim().isNotEmpty)) {
+        final fn = removeBookPath != null
+            ? BookStorageService.extractFileName(removeBookPath)
+            : '';
+        final uid = removeBookUid?.trim() ?? '';
+        if (uid.isNotEmpty) {
+          byKey.remove('uid:$uid');
+        }
+        if (removeBookPath != null && removeBookPath.isNotEmpty) {
+          byKey.remove(keyFor(removeBookPath, fn));
+          byKey.removeWhere((_, entry) {
+            final entryPath = entry['path']?.toString() ?? '';
+            final entryFn = (entry['fileName']?.toString() ??
+                    BookStorageService.extractFileName(entryPath))
+                .trim()
+                .toLowerCase();
+            final entryUid = entry['bookUid']?.toString().trim() ?? '';
+            return (uid.isNotEmpty && entryUid == uid) ||
+                (fn.isNotEmpty && entryFn == fn.trim().toLowerCase()) ||
+                (entryPath.isNotEmpty &&
+                    BookStorageService.normalizeIdentifier(entryPath) ==
+                        BookStorageService.normalizeIdentifier(removeBookPath));
+          });
+        }
+      }
+
+      final entries = byKey.values.toList()
+        ..sort((a, b) => ((b['deletedAtMs'] as num?)?.toInt() ?? 0)
+            .compareTo((a['deletedAtMs'] as num?)?.toInt() ?? 0));
+
+      final payload = <String, dynamic>{
+        'schemaVersion': 1,
+        'updatedAt': DateTime.now().toUtc().toIso8601String(),
+        'count': entries.length,
+        'deletedBooks': entries,
+      };
+      final bytes = Uint8List.fromList(
+        utf8.encode(const JsonEncoder.withIndent('  ').convert(payload)),
+      );
+      return await BookStorageService.instance.writeBytes(
+        bytes,
+        userDeletedBooksFileName,
+        ylikirjoita: true,
+        suoraPolkuOverride: directDirOverride,
+      );
+    } catch (e) {
+      debugPrint('Failed to write $userDeletedBooksFileName: $e');
+      return null;
+    }
+  }
+
+  /// Deletes a single book file from disk/SAF while preserving its metadata record
+  /// with `isDeletedByUser = true` so the book will not be loaded again as a new book.
+  static Future<bool> markBookDeletedByUser(IndexedBook book) async {
+    bool fileDeleted = false;
+    try {
+      fileDeleted = await BookStorageService.instance.deleteFile(book.path);
+    } catch (e) {
+      debugPrint('Error deleting duplicate book file: $e');
+    }
+
+    final canonical = BookStorageService.normalizeIdentifier(book.path);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final List<IndexedBook> current = await _readIndex();
+    final idx = current.indexWhere(
+      (k) =>
+          k.path == book.path ||
+          BookStorageService.normalizeIdentifier(k.path) == canonical,
+    );
+    if (idx != -1) {
+      current[idx].isDeletedByUser = true;
+      current[idx].deletedAtMs = nowMs;
+    } else {
+      book.isDeletedByUser = true;
+      book.deletedAtMs = nowMs;
+      current.add(book);
+    }
+    await _saveIndex(current);
+
+    final activeBooks = _sortBooks(current.where((k) => !k.isDeletedByUser));
+    _emitScanEvent(BookScanEvent(
+      books: List.unmodifiable(activeBooks),
+      current: activeBooks.length,
+      total: activeBooks.length,
+      currentBookName: '',
+      statusText: 'Kirja merkitty poistetuksi',
+      isScanning: false,
+    ));
+    await exportUserDeletedBooksJson();
+    return fileDeleted;
+  }
+
+  /// Returns all books marked as deleted by the user (newest deleted first).
+  /// Saves the original filename, source directory, and full source path/URI
+  /// for manually imported books into `kirja_indeksi.json` (matched by lowercased target filename).
+  static Future<List<IndexedBook>> saveImportOrigins(
+    Map<String, ({String originalName, String sourceDir, String sourceUrl})> originsByTargetFileName,
+  ) async {
+    final List<IndexedBook> current = await _readIndex();
+    if (originsByTargetFileName.isEmpty) {
+      return current.where((k) => !k.isDeletedByUser).toList();
+    }
+    bool changed = false;
+    for (final book in current) {
+      final fnLower = BookStorageService.extractFileName(book.path).toLowerCase();
+      final origin = originsByTargetFileName[fnLower];
+      if (origin != null) {
+        if (book.importedOriginalName != origin.originalName ||
+            book.importedFromDir != origin.sourceDir ||
+            book.importedSourceUrl != origin.sourceUrl) {
+          book.importedOriginalName = origin.originalName;
+          book.importedFromDir = origin.sourceDir;
+          book.importedSourceUrl = origin.sourceUrl;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      await _saveIndex(current);
+    }
+    return current.where((k) => !k.isDeletedByUser).toList();
+  }
+
+  static Future<List<IndexedBook>> getDeletedBooks() async {
+    final current = await _readIndex();
+    final deleted = current.where((k) => k.isDeletedByUser).toList();
+    deleted.sort((a, b) => (b.deletedAtMs ?? 0).compareTo(a.deletedAtMs ?? 0));
+    return deleted;
+  }
+
+  /// Permanently removes a user-deleted book's metadata record from the index
+  /// so that the book can be loaded/imported again as a new book.
+  static Future<void> permanentlyDeleteMetadata(String bookPath) async {
+    final canonical = BookStorageService.normalizeIdentifier(bookPath);
+    final List<IndexedBook> current = await _readIndex();
+    final targetIdx = current.indexWhere(
+      (k) =>
+          k.path == bookPath ||
+          BookStorageService.normalizeIdentifier(k.path) == canonical,
+    );
+    if (targetIdx != -1) {
+      final target = current[targetIdx];
+      try {
+        final thumbPath = await target.getFullThumbnailPath();
+        if (thumbPath.isNotEmpty) {
+          final thumbFile = File(thumbPath);
+          if (await thumbFile.exists()) {
+            await thumbFile.delete();
+          }
+          _existingThumbnailFiles.remove(p.basename(thumbPath));
+        }
+      } catch (_) {}
+      current.removeAt(targetIdx);
+      await _saveIndex(current);
+      await exportUserDeletedBooksJson(
+        removeBookPath: bookPath,
+        removeBookUid: target.bookUid,
+      );
+    }
+  }
+
   /// Deletes a single book from disk (direct access or SAF), its cover image, and its index entry.
   static Future<bool> deleteSingleBook(IndexedBook kirja) async {
     bool fileDeleted = false;
@@ -881,6 +1759,11 @@ class IndexedBookScanner {
       current.removeWhere((k) => k.path == kirja.path);
       await _saveIndex(current);
     } catch (_) {}
+
+    // Update /Books/user_deleted_books.json with the deleted book's metadata
+    kirja.isDeletedByUser = true;
+    kirja.deletedAtMs = DateTime.now().millisecondsSinceEpoch;
+    await exportUserDeletedBooksJson(extraDeletedBook: kirja);
 
     return fileDeleted;
   }
@@ -921,10 +1804,22 @@ class IndexedBookScanner {
           await _listBookFilesHybrid(dir?.path ?? kirjakansioPolku, '');
       if (_scanEpoch != myEpoch) return await _readIndex();
 
-      // If /Books contains no books, clear the index and bookshelf immediately
+      final List<IndexedBook> deletedEntries =
+          index.where((k) => k.isDeletedByUser).toList();
+      final List<IndexedBook> activeIndex =
+          index.where((k) => !k.isDeletedByUser).toList();
+      final Set<String> deletedIds = {
+        for (final d in deletedEntries) BookStorageService.normalizeIdentifier(d.path),
+      };
+      final Set<String> deletedNames = {
+        for (final d in deletedEntries)
+          BookStorageService.extractFileName(d.path).toLowerCase(),
+      };
+
+      // If /Books contains no active books, clear active index while keeping deleted records
       if (filesOnDisk.isEmpty) {
-        if (index.isNotEmpty) {
-          await clearIndex(keskeytaSkannaukset: false);
+        if (activeIndex.isNotEmpty) {
+          await _saveIndex(deletedEntries);
         }
         _emitScanEvent(const BookScanEvent(
           books: [],
@@ -938,9 +1833,12 @@ class IndexedBookScanner {
       }
 
       final Map<String, int> diskModifiedTimes = {
-        for (final f in filesOnDisk) f.path: f.modifiedTime,
+        for (final f in filesOnDisk)
+          if (!deletedIds.contains(BookStorageService.normalizeIdentifier(f.path)) &&
+              !deletedNames.contains(BookStorageService.extractFileName(f.path).toLowerCase()))
+            f.path: f.modifiedTime,
       };
-      final Set<String> indexedPaths = index.map((k) => k.path).toSet();
+      final Set<String> indexedPaths = activeIndex.map((k) => k.path).toSet();
       final Set<String> diskPaths = diskModifiedTimes.keys.toSet();
 
       // 2. Compare lists: are there new books without metadata or removed files?
@@ -949,7 +1847,7 @@ class IndexedBookScanner {
 
       // 3. Have any files been modified? (Books edited by the user are not treated as changed)
       bool hasModifiedBooks = false;
-      for (final book in index) {
+      for (final book in activeIndex) {
         if (book.hasCustomMetadata) continue;
         final int? mtime = diskModifiedTimes[book.path];
         if (mtime != null && mtime > book.fileModifiedTimestamp) {
@@ -961,11 +1859,13 @@ class IndexedBookScanner {
       // 4. Has /Books/calibre_metadata.json appeared, changed, or been removed?
       final bool hasCalibreChanged =
           await _hasCalibreMetadataChanged(dir?.path ?? kirjakansioPolku);
-      if (_scanEpoch != myEpoch) return await _readIndex();
+      if (_scanEpoch != myEpoch) {
+        return (await _readIndex()).where((k) => !k.isDeletedByUser).toList();
+      }
 
       // If new files, removed files, modifications, or an updated calibre_metadata.json
       // are detected, create/update metadata
-      if (hasNewBooks || hasRemovedBooks || hasModifiedBooks || hasCalibreChanged || index.isEmpty) {
+      if (hasNewBooks || hasRemovedBooks || hasModifiedBooks || hasCalibreChanged || activeIndex.isEmpty) {
         return await odotaUudelleenSkannaus(
           kirjakansioPolku,
           pakotaUudelleenSkannaus: false,
@@ -973,7 +1873,7 @@ class IndexedBookScanner {
         );
       }
 
-      final sorted = _sortBooks(index);
+      final sorted = _sortBooks(activeIndex);
       _emitScanEvent(BookScanEvent(
         books: List.unmodifiable(sorted),
         current: sorted.length,
@@ -1336,6 +2236,47 @@ class IndexedBookScanner {
     };
     if (junkAuthors.contains(lower)) return null;
     return author;
+  }
+
+  /// Reads only the book's metadata title for fast duplicate checking during import.
+  /// Returns null if no reliable metadata title can be extracted.
+  static Future<String?> extractTitleForImport(File file) async {
+    try {
+      final path = file.path;
+      final fileName = p.basename(path);
+      final ext = p.extension(fileName).toLowerCase();
+
+      if (ext == '.pdf') {
+        final meta = _extractPdfMetadata(file, fileName: fileName);
+        final title = (meta['title'] as String?)?.trim();
+        if (title != null && title.isNotEmpty) {
+          return TextEncodingHelper.fixEncodingErrors(title);
+        }
+        return null;
+      }
+
+      if (ext == '.mobi' || ext == '.prc') {
+        final meta = await MobiToEpubConverter.readMetadata(file);
+        final title = meta.title.trim();
+        if (title.isNotEmpty) {
+          return TextEncodingHelper.fixEncodingErrors(title);
+        }
+        return null;
+      }
+
+      if (ext == '.epub') {
+        final bytes = await file.readAsBytes();
+        final epubRef = await EpubReader.openBook(bytes);
+        final title = epubRef.title?.trim();
+        if (title != null && title.isNotEmpty) {
+          return TextEncodingHelper.fixEncodingErrors(title);
+        }
+        return null;
+      }
+    } catch (e) {
+      debugPrint('Could not read metadata title for import (${file.path}): $e');
+    }
+    return null;
   }
 
   static Map<String, dynamic> _extractPdfMetadata(File file, {String fileName = ''}) {
@@ -1788,6 +2729,9 @@ class IndexedBookScanner {
           ? existingBook.calibreMetadataSha256
           : '',
       bookUid: existingBook?.bookUid ?? '',
+      importedFromDir: existingBook?.importedFromDir ?? '',
+      importedOriginalName: existingBook?.importedOriginalName ?? '',
+      importedSourceUrl: existingBook?.importedSourceUrl ?? '',
       isPdf: candidate.ext == '.pdf',
     );
   }
@@ -1852,8 +2796,18 @@ class IndexedBookScanner {
 
       // Index existing books by both direct path and canonical identifier so
       // switching between direct access and SAF preserves all metadata and covers.
+      final List<IndexedBook> deletedEntries =
+          oldIndex.where((k) => k.isDeletedByUser).toList();
+      final Set<String> deletedIds = {
+        for (final d in deletedEntries) BookStorageService.normalizeIdentifier(d.path),
+      };
+      final Set<String> deletedNames = {
+        for (final d in deletedEntries)
+          BookStorageService.extractFileName(d.path).toLowerCase(),
+      };
       final Map<String, IndexedBook> oldBooksMap = {};
       for (final k in oldIndex) {
+        if (k.isDeletedByUser) continue;
         oldBooksMap[k.path] = k;
         final canonical = BookStorageService.normalizeIdentifier(k.path);
         oldBooksMap.putIfAbsent(canonical, () => k);
@@ -1865,6 +2819,11 @@ class IndexedBookScanner {
 
       for (final fileInfo in discoveredFiles) {
         final String canonical = BookStorageService.normalizeIdentifier(fileInfo.path);
+        final String lowerName = BookStorageService.extractFileName(fileInfo.path).toLowerCase();
+        // Skip files that the user previously deleted (metadata preserved in deletedEntries)
+        if (deletedIds.contains(canonical) || deletedNames.contains(lowerName)) {
+          continue;
+        }
         final IndexedBook? existingBook =
             oldBooksMap[fileInfo.path] ?? oldBooksMap[canonical];
         final readingData = restoreReadingData(fileInfo.path, existingBook, prefs);
@@ -1892,6 +2851,7 @@ class IndexedBookScanner {
               existingBook.metadataSource != 'calibre' ||
               calibreMeta.metadataSha256.isEmpty ||
               existingBook.calibreMetadataSha256 != calibreMeta.metadataSha256 ||
+              existingBook.bookUid != calibreMeta.bookUid ||
               existingBook.path != fileInfo.path;
 
           final IndexedBook calibreBook = calibreChanged
@@ -1980,6 +2940,9 @@ class IndexedBookScanner {
               metadataSource: existingBook.metadataSource,
               calibreMetadataSha256: existingBook.calibreMetadataSha256,
               bookUid: existingBook.bookUid,
+              importedFromDir: existingBook.importedFromDir,
+              importedOriginalName: existingBook.importedOriginalName,
+              importedSourceUrl: existingBook.importedSourceUrl,
             );
           }
         }
@@ -2002,7 +2965,7 @@ class IndexedBookScanner {
       if (toScan.isEmpty) {
         if (_scanEpoch != myEpoch) return await _readIndex();
         final finalList = _sortBooks(readyBooks.values);
-        await _saveIndex(finalList, filesDir: filesDir);
+        await _saveIndex([...finalList, ...deletedEntries], filesDir: filesDir);
         try {
           await prefs?.setInt(
             _prefCalibreMetadataMtime,
@@ -2097,6 +3060,9 @@ class IndexedBookScanner {
             metadataSource: old?.metadataSource ?? 'embedded',
             calibreMetadataSha256: old?.calibreMetadataSha256 ?? '',
             bookUid: old?.bookUid ?? '',
+            importedFromDir: old?.importedFromDir ?? '',
+            importedOriginalName: old?.importedOriginalName ?? '',
+            importedSourceUrl: old?.importedSourceUrl ?? '',
             isPdf: candidate.ext == '.pdf',
           );
         }
@@ -2105,9 +3071,9 @@ class IndexedBookScanner {
         readyBooks[candidate.file.path] = scannedBook;
         final updatedList = _sortBooks(readyBooks.values);
 
-        // Save the disk index periodically (every 5th book + at the end)
+        // Save the disk index periodically (every 5th book + at the end), preserving deleted metadata
         if ((i + 1) % 5 == 0) {
-          await _saveIndex(updatedList, filesDir: filesDir);
+          await _saveIndex([...updatedList, ...deletedEntries], filesDir: filesDir);
         }
 
         // Emit a real-time event to the bookshelf immediately
@@ -2122,9 +3088,11 @@ class IndexedBookScanner {
         ));
       }
 
-      if (_scanEpoch != myEpoch) return await _readIndex();
+      if (_scanEpoch != myEpoch) {
+        return (await _readIndex()).where((k) => !k.isDeletedByUser).toList();
+      }
       final finalList = _sortBooks(readyBooks.values);
-      await _saveIndex(finalList, filesDir: filesDir);
+      await _saveIndex([...finalList, ...deletedEntries], filesDir: filesDir);
       try {
         await prefs?.setInt(
           _prefCalibreMetadataMtime,

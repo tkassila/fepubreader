@@ -196,6 +196,7 @@ class _VoiceListeningSheetState extends State<VoiceListeningSheet>
               ),
               IconButton(
                 icon: const Icon(Icons.close),
+                tooltip: 'Sulje',
                 onPressed: () {
                   VoiceService.speech.stop();
                   Navigator.pop(context, null);

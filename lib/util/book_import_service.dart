@@ -120,6 +120,9 @@ class BookImportService {
       // Fetch current books for duplicate checking
       List<IndexedBook> vertailuKirjat = nykyisetKirjat ?? await IndexedBookScanner.lueIndeksi();
       final Set<String> tuodutTiedostonimet = {};
+      final Set<String> tuodutNimikkeet = {};
+      final Map<String, ({String originalName, String sourceDir, String sourceUrl})> tuodutLahteet = {};
+      final String normalizedTargetDir = p.normalize(kohdeHakemisto);
 
       // ── PHASE 1: File verification and copying ──
       for (int i = 0; i < totalFiles; i++) {
@@ -135,6 +138,8 @@ class BookImportService {
         final String kohdeTiedostonimi = onMobi ? '$nimiIlmanPaatetta.epub' : fileName;
         final String kohdeNimiLower = kohdeTiedostonimi.toLowerCase();
         final kohdePolku = p.join(kohdeHakemisto, kohdeTiedostonimi);
+        final String normSourcePath = p.normalize(lahdePolku);
+        final String normTargetPath = p.normalize(kohdePolku);
 
         progressNotifier.value = BookImportProgress(
           phase: ImportPhase.copying,
@@ -149,19 +154,44 @@ class BookImportService {
           importedCount: lisatytMaara,
         );
 
-        // Duplicate check against library and current import batch
-        final bool onJoListalla = tuodutTiedostonimet.contains(kohdeNimiLower) ||
-            vertailuKirjat.any((k) =>
-                k.path == kohdePolku ||
-                BookStorageService.extractFileName(k.path).toLowerCase() == kohdeNimiLower ||
-                k.title.toLowerCase() == nimiIlmanPaatetta.toLowerCase());
-
-        if (onJoListalla) {
-          skipped.add(SkippedBook(nimiIlmanPaatetta, 'Kirja on jo kirjastossa'));
+        // Skip files that are already located in the target folder
+        if (normSourcePath == normTargetPath ||
+            p.dirname(normSourcePath) == normalizedTargetDir) {
+          skipped.add(SkippedBook(nimiIlmanPaatetta, 'Tiedosto on jo kohdekansiossa'));
           continue;
         }
 
-        // Duplicate check in target (SAF or direct file mode)
+        // Block re-importing books that were marked as deleted by the user
+        final bool isUserDeleted = vertailuKirjat.any((k) =>
+            k.isDeletedByUser &&
+            (k.path == kohdePolku ||
+                BookStorageService.normalizeIdentifier(k.path) ==
+                    BookStorageService.normalizeIdentifier(kohdePolku) ||
+                BookStorageService.extractFileName(k.path).toLowerCase() ==
+                    kohdeNimiLower));
+        if (isUserDeleted) {
+          skipped.add(SkippedBook(nimiIlmanPaatetta, 'Poistettu aiemmin käyttäjän toimesta'));
+          continue;
+        }
+
+        // a) Duplicate file check against current import batch and library index
+        if (tuodutTiedostonimet.contains(kohdeNimiLower)) {
+          skipped.add(SkippedBook(nimiIlmanPaatetta, 'Sama tiedostonimi on jo tuontierässä'));
+          continue;
+        }
+
+        final bool hasDuplicateFileInLibrary = vertailuKirjat.any((k) =>
+            !k.isDeletedByUser &&
+            (k.path == kohdePolku ||
+                BookStorageService.normalizeIdentifier(k.path) ==
+                    BookStorageService.normalizeIdentifier(kohdePolku) ||
+                BookStorageService.extractFileName(k.path).toLowerCase() == kohdeNimiLower));
+        if (hasDuplicateFileInLibrary) {
+          skipped.add(SkippedBook(nimiIlmanPaatetta, 'Sama tiedostonimi on jo kirjastossa'));
+          continue;
+        }
+
+        // Duplicate file check physically in target (SAF or direct file mode)
         final String? olemassa = await BookStorageService.instance.findBookByName(
           kohdeTiedostonimi,
           suoraPolkuOverride: kohdeHakemisto,
@@ -169,6 +199,41 @@ class BookImportService {
         if (olemassa != null) {
           skipped.add(SkippedBook(nimiIlmanPaatetta, 'Tiedosto on jo olemassa'));
           continue;
+        }
+
+        // b) Duplicate title check from book metadata (same normalization as BookSearchService)
+        final String? metaTitle = await IndexedBookScanner.extractTitleForImport(File(lahdePolku));
+        final String effectiveTitle = (metaTitle != null && metaTitle.trim().isNotEmpty)
+            ? metaTitle.trim()
+            : nimiIlmanPaatetta;
+        final String normEffectiveTitle = _normalizeTitle(effectiveTitle);
+        final String normFileStem = _normalizeTitle(nimiIlmanPaatetta);
+
+        if (normEffectiveTitle.isNotEmpty) {
+          if (tuodutNimikkeet.contains(normEffectiveTitle)) {
+            skipped.add(
+              SkippedBook(
+                effectiveTitle,
+                'Samanniminen kirja on jo tuontierässä (metatieto)',
+              ),
+            );
+            continue;
+          }
+
+          final bool hasDuplicateTitleInLibrary = vertailuKirjat.any((k) {
+            if (k.isDeletedByUser) return false;
+            final existingTitle = _normalizeTitle(k.title);
+            if (existingTitle.isEmpty) return false;
+            return existingTitle == normEffectiveTitle ||
+                (normFileStem.isNotEmpty && existingTitle == normFileStem);
+          });
+          if (hasDuplicateTitleInLibrary) {
+            final reason = (metaTitle != null && metaTitle.trim().isNotEmpty)
+                ? 'Samanniminen kirja on jo kirjastossa (metatieto: "$effectiveTitle")'
+                : 'Kirja on jo kirjastossa';
+            skipped.add(SkippedBook(effectiveTitle, reason));
+            continue;
+          }
         }
 
         // Physical processing: MOBI is converted to EPUB first, others copied atomically (.part -> final)
@@ -214,9 +279,17 @@ class BookImportService {
           }
           if (kirjoitettu != null) {
             tuodutTiedostonimet.add(kohdeNimiLower);
+            tuodutLahteet[kohdeNimiLower] = (
+              originalName: fileName,
+              sourceDir: p.dirname(lahdePolku),
+              sourceUrl: lahdePolku,
+            );
+            if (normEffectiveTitle.isNotEmpty) {
+              tuodutNimikkeet.add(normEffectiveTitle);
+            }
             lisatytMaara++;
           } else {
-            skipped.add(SkippedBook(nimiIlmanPaatetta, 'Tiedosto on jo olemassa'));
+            skipped.add(SkippedBook(effectiveTitle, 'Tiedosto on jo olemassa'));
           }
         } catch (e) {
           skipped.add(SkippedBook(nimiIlmanPaatetta, onMobi ? 'MOBI-muunnos epäonnistui: $e' : 'Kopiointivirhe: $e'));
@@ -256,6 +329,9 @@ class BookImportService {
             );
           },
         );
+        if (tuodutLahteet.isNotEmpty) {
+          paivitetytKirjat = await IndexedBookScanner.saveImportOrigins(tuodutLahteet);
+        }
       }
 
       // ── PHASE 3: Completed ──
@@ -284,44 +360,135 @@ class BookImportService {
     }
   }
 
+  static String _normalizeTitle(String title) {
+    return title.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+  }
+
+  /// Resilient recursive directory walk that skips unreadable subfolders
+  /// (e.g. Android/data), hidden files/dirs, temp files, and the target folder itself.
+  static List<String> _collectBookFilesRecursively(
+    Directory rootDir, {
+    required String targetDirPath,
+    required List<SkippedBook> folderWarnings,
+  }) {
+    final List<String> foundPaths = [];
+    final String normalizedTarget = p.normalize(targetDirPath);
+    final List<Directory> stack = [rootDir];
+
+    while (stack.isNotEmpty) {
+      final current = stack.removeLast();
+      final normCurrent = p.normalize(current.path);
+      if (normCurrent == normalizedTarget) continue;
+
+      List<FileSystemEntity> entities;
+      try {
+        entities = current.listSync(recursive: false, followLinks: false);
+      } catch (e) {
+        folderWarnings.add(SkippedBook(current.path, 'Ei lukuoikeutta kansioon: $e'));
+        continue;
+      }
+
+      for (final entity in entities) {
+        final name = p.basename(entity.path);
+        if (name.startsWith('.')) continue;
+
+        if (entity is Directory) {
+          stack.add(entity);
+        } else if (entity is File) {
+          final lower = name.toLowerCase();
+          if (lower.endsWith('.part') || lower.endsWith('.tmp')) continue;
+          final ext = p.extension(lower);
+          if (ext == '.pdf' || ext == '.epub' || ext == '.mobi' || ext == '.prc') {
+            foundPaths.add(entity.path);
+          }
+        }
+      }
+    }
+
+    foundPaths.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return foundPaths;
+  }
+
   /// Imports all .pdf, .epub, and .mobi books from an entire folder
   Future<BookImportResult> importFromFolder({
     required String lahdeKansio,
     required String kohdeHakemisto,
     List<IndexedBook>? nykyisetKirjat,
   }) async {
+    if (lahdeKansio.startsWith('content://')) {
+      final msg = 'Järjestelmän palauttamaa sisältökansiota ei voida lukea suoraan: $lahdeKansio. '
+          'Käytä paikallista tallennustilaa tai valitse tiedostot yksitellen.';
+      final skipped = [SkippedBook(lahdeKansio, msg)];
+      progressNotifier.value = BookImportProgress(
+        phase: ImportPhase.error,
+        current: 0,
+        total: 0,
+        currentItemName: '',
+        statusText: 'Kansion tuonti epäonnistui',
+        isRunning: false,
+        skipped: List.unmodifiable(skipped),
+      );
+      return BookImportResult(
+        importedCount: 0,
+        skipped: skipped,
+        updatedBooks: nykyisetKirjat ?? [],
+      );
+    }
+
     final dir = Directory(lahdeKansio);
     if (!await dir.exists()) {
+      final skipped = [SkippedBook(lahdeKansio, 'Kansiota ei löydy')];
+      progressNotifier.value = BookImportProgress(
+        phase: ImportPhase.error,
+        current: 0,
+        total: 0,
+        currentItemName: '',
+        statusText: 'Kansiota ei löydy',
+        isRunning: false,
+        skipped: List.unmodifiable(skipped),
+      );
       return BookImportResult(
         importedCount: 0,
-        skipped: [SkippedBook(lahdeKansio, 'Kansiota ei löydy')],
+        skipped: skipped,
         updatedBooks: nykyisetKirjat ?? [],
       );
     }
 
-    final List<String> loydetytPolut = [];
-    try {
-      final entities = dir.listSync(recursive: true);
-      for (var e in entities) {
-        if (e is File) {
-          final ext = p.extension(e.path).toLowerCase();
-          if (ext == '.pdf' || ext == '.epub' || ext == '.mobi' || ext == '.prc') {
-            loydetytPolut.add(e.path);
-          }
-        }
-      }
-    } catch (e) {
+    final List<SkippedBook> folderWarnings = [];
+    final List<String> loydetytPolut = _collectBookFilesRecursively(
+      dir,
+      targetDirPath: kohdeHakemisto,
+      folderWarnings: folderWarnings,
+    );
+
+    if (loydetytPolut.isEmpty) {
+      progressNotifier.value = BookImportProgress(
+        phase: ImportPhase.completed,
+        current: 0,
+        total: 0,
+        currentItemName: '',
+        statusText: 'Kansiosta ei löytynyt .pdf / .epub / .mobi -kirjoja.',
+        isRunning: false,
+        skipped: List.unmodifiable(folderWarnings),
+      );
       return BookImportResult(
         importedCount: 0,
-        skipped: [SkippedBook(lahdeKansio, 'Virhe kansion lukemisessa: $e')],
+        skipped: folderWarnings,
         updatedBooks: nykyisetKirjat ?? [],
       );
     }
 
-    return importFiles(
+    final result = await importFiles(
       tiedostoPolut: loydetytPolut,
       kohdeHakemisto: kohdeHakemisto,
       nykyisetKirjat: nykyisetKirjat,
+    );
+    if (folderWarnings.isEmpty) return result;
+
+    return BookImportResult(
+      importedCount: result.importedCount,
+      skipped: [...folderWarnings, ...result.skipped],
+      updatedBooks: result.updatedBooks,
     );
   }
 }

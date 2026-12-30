@@ -398,7 +398,25 @@ class BookItemDialogs {
           .toList();
       kirja.isFavorite = onSuosikki;
       kirja.isFinished = onLuettu;
-      kirja.collections = valitutKokoelmat.toList();
+      final int nowMs = DateTime.now().millisecondsSinceEpoch;
+      final Set<String> oldCols = kirja.collections.toSet();
+      final List<String> newCols = valitutKokoelmat.toList();
+      final Map<String, int> newAddedTs =
+          Map<String, int>.from(kirja.collectionAddedTimestamps);
+      for (final col in newCols) {
+        if (!oldCols.contains(col)) {
+          newAddedTs[col] = nowMs;
+          await IndexedBookScanner.touchCollectionTimestamp(col, timestampMs: nowMs);
+        }
+      }
+      for (final col in oldCols) {
+        if (!newCols.contains(col)) {
+          newAddedTs.remove(col);
+          await IndexedBookScanner.touchCollectionTimestamp(col, timestampMs: nowMs);
+        }
+      }
+      kirja.collections = newCols;
+      kirja.collectionAddedTimestamps = newAddedTs;
       kirja.hasCustomMetadata = true;
       kirja.metadataSource = 'custom';
       final int mtime = await BookStorageService.instance.getModifiedTime(kirja.path);
@@ -520,5 +538,157 @@ class BookItemDialogs {
       );
     }
     return true;
+  }
+
+  /// Opens a collection selection menu on long-press to attach [book] to a collection.
+  /// Checks if the book is already in the chosen collection and avoids duplicates.
+  static Future<void> showAddToCollectionMenu({
+    required BuildContext context,
+    required IndexedBook book,
+    required List<String> collections,
+    required VoidCallback onEdit,
+    required Future<void> Function() onCreateNewCollection,
+    required VoidCallback onBookUpdated,
+  }) async {
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.72),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.collections_bookmark, color: Colors.teal.shade700),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Liitä kirja kokoelmaan',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            book.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      tooltip: 'Sulje',
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              if (collections.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Text(
+                    'Ei vielä kokoelmia. Luo uusi kokoelma alta.',
+                    style: TextStyle(color: Colors.blueGrey),
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: collections.length,
+                    itemBuilder: (ctx, idx) {
+                      final col = collections[idx];
+                      final alreadyIn = book.collections.contains(col);
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(
+                          alreadyIn ? Icons.check_circle : Icons.folder_special_outlined,
+                          color: alreadyIn ? Colors.green.shade700 : Colors.teal.shade700,
+                        ),
+                        title: Text(col, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: alreadyIn
+                            ? const Text(
+                                'Kirja on jo tässä kokoelmassa',
+                                style: TextStyle(fontSize: 11, color: Colors.green),
+                              )
+                            : null,
+                        onTap: () => Navigator.pop(ctx, 'col:$col'),
+                      );
+                    },
+                  ),
+                ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    TextButton.icon(
+                      icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                      label: const Text('Uusi kokoelma'),
+                      onPressed: () => Navigator.pop(ctx, 'new'),
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      label: const Text('Muokkaa tietoja'),
+                      onPressed: () => Navigator.pop(ctx, 'edit'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (action == null || !context.mounted) return;
+
+    if (action == 'edit') {
+      onEdit();
+      return;
+    }
+    if (action == 'new') {
+      await onCreateNewCollection();
+      return;
+    }
+    if (action.startsWith('col:')) {
+      final colName = action.substring(4);
+      if (book.collections.contains(colName)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Kirja "${book.title}" on jo kokoelmassa "$colName".'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        return;
+      }
+      final int nowMs = DateTime.now().millisecondsSinceEpoch;
+      book.collections = [...book.collections, colName];
+      book.collectionAddedTimestamps = {
+        ...book.collectionAddedTimestamps,
+        colName: nowMs,
+      };
+      await IndexedBookScanner.touchCollectionTimestamp(colName, timestampMs: nowMs);
+      await IndexedBookScanner.updateBookMetadata(book);
+      if (!context.mounted) return;
+      onBookUpdated();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Kirja "${book.title}" liitetty kokoelmaan "$colName".'),
+          backgroundColor: Colors.teal.shade700,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
   }
 }

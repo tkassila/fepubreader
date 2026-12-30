@@ -332,6 +332,7 @@ class BookmarkService {
                     isDense: true,
                     suffixIcon: IconButton(
                       icon: const Icon(Icons.clear, size: 18),
+                      tooltip: 'Tyhjennä',
                       onPressed: () => controller.clear(),
                     ),
                   ),

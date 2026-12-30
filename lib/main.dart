@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'dart:io';
 
+import './data/indexed_book_scanner.dart';
 import './util/app_locale_service.dart';
 import './util/book_storage_service.dart';
 import './util/book_tts_service.dart';
@@ -81,6 +82,9 @@ void main() async {
   if (!BookStorageService.instance.isSafMode) {
     await PermissionHelper.requestStoragePermission();
   }
+
+  // 2b. Import newer reading positions and collections from /Books/read_books.json if updated
+  await IndexedBookScanner.importReadBooksJsonIfNewer();
 
   // 3. Migrate any existing books from old folders to /Books
   if (!BookStorageService.instance.isSafMode) {

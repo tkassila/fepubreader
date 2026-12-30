@@ -8,22 +8,23 @@ Tämä dokumentti kuvaa **fepubreader**-sovelluksen keskeisen rakenteen, tietovi
 
 ### Dart / Flutter (`lib/`)
 - `lib/main.dart` — Sovelluksen käynnistys, `/Books`-oletuskansion alustus, `BookStorageService.alusta` sekä käynnistyslogiikka (`AloituksenOhjaaja`: jos TTS oli päällä ennen poistumista, avataan kirjahylly odottamaan kirjavalintaa).
-- `lib/data/indexed_book_scanner.dart` — `IndexedBook`-malli, `kirja_indeksi.json`:n luku ja atominen tallennus (`.tmp` -> `rename`), kansikuvien generointi ja välimuisti sekä `synkronoiKirjahakemisto` / `odotaUudelleenSkannaus` / `tarkistaMuutoksetTaustalla`.
+- `lib/data/indexed_book_scanner.dart` — `IndexedBook`-malli, `kirja_indeksi.json`:n luku ja atominen tallennus (`.tmp` -> `rename`), kansikuvien generointi ja välimuisti, `extractTitleForImport` (tuonnin metatietonimikkeiden duplikaattitarkistus), `isDeletedByUser`-merkintöjen säilytys ja `permanentlyDeleteMetadata` sekä `synkronoiKirjahakemisto` / `odotaUudelleenSkannaus` / `tarkistaMuutoksetTaustalla`.
 - `lib/util/`
   - `calibre_metadata_service.dart` — `/Books/calibre_metadata.json`-luettelon (`schemaVersion: 1`, `booksByFileName`) lataus ja 3-portainen haku (tarkka nimi, kirjainkoosta riippumaton nimi, `.mobi`/`.prc` -> `.epub` runkohaku).
   - `book_storage_service.dart` — Hybriditallennus (`BookStorageMode.direct` ja `BookStorageMode.saf`), atomiset kirjoitukset (`.part` -> `rename`), SAF-välimuisti ja URI-normalisointi (`normalisoiTunniste`).
-  - `book_import_service.dart` — Massatuonti tiedostoista ja kansioista, duplikaattien esto ja taustamuunnos (`MobiToEpubConverter`).
-  - `book_tts_service.dart` — Yhtenäinen `BookTtsService` jaettuun `FlutterTts`-kanavaan (`_sharedTts` + `_activeInstance`), puhetilan tallennus/palautus, chunk-jako, uniajastin, offline-äänien valinta ja leijuva TTS-ohjainpalkki.
+  - `book_import_service.dart` — Massatuonti tiedostoista ja rekursiivisesti kansioista (`importFromFolder`), duplikaattien esto sekä tiedostonimien että metatietonimikkeiden (`extractTitleForImport`) ja käyttäjän poistamien kirjojen perusteella, sekä taustamuunnos (`MobiToEpubConverter`).
+  - `book_tts_service.dart` — Yhtenäinen `BookTtsService` jaettuun `FlutterTts`-kanavaan (`_sharedTts` + `_activeInstance`), puhetilan tallennus/palautus, chunk-jako, uniajastin, offline-äänien valinta ja tiivistetty leijuva TTS-ohjainpalkki (`my_location`-kohdistusikonilla).
   - `book_navigation_helper.dart` — Kumulatiivinen lukuedistyminen, TTS-sanahaku (`etsiTtsSanaOsuma`), suurennetun rivin vaakakeskitys (`laskeSuurennettuTtsKeskitys`), näkyvän PDF-sivun ratkaisu (`ratkaiseNakyvaPdfSivu`) sekä TOC/indeksilinkkien tunnistus.
-  - `book_search_service.dart` — Kumulatiivinen AND-metatietosuodatus, istuntomuisti (`_sessionCriteria` / `_sessionResultPaths`) ja hakuehtojen tallennus `SharedPreferences`-muistiin.
+  - `book_search_service.dart` — Kumulatiivinen AND-metatietosuodatus, duplikaattihaku (`findDuplicatesByTitle`), istuntomuisti (`_sessionCriteria` / `_sessionResultPaths`) ja hakuehtojen tallennus `SharedPreferences`-muistiin.
   - `text_action_helper.dart` — Kopiointi, verkkohaku, tekoälyhaku, Google Kääntäjä (`avaaGoogleKaantaja`), Sanakirja.org ja Wiktionary.
-  - `reading_position_service.dart`, `bookmark_service.dart`, `reader_settings_service.dart`, `backup_service.dart`, `jump_history_manager.dart`, `progressive_text_selector.dart` (`SelectionUnit`: `sana`, `lause`, `kappale`, `otsikon kappaleet` sekä `SelectionControlPanel`), `text_encoding_helper.dart`, `pdf_metadata_channel.dart`, `voice_service.dart`, `screen_wake_helper.dart`, `permission_helper.dart`.
+  - `app_locale_service.dart`, `reading_position_service.dart`, `bookmark_service.dart`, `reader_settings_service.dart`, `backup_service.dart`, `jump_history_manager.dart`, `progressive_text_selector.dart` (`SelectionUnit`: `sana`, `lause`, `kappale`, `otsikon kappaleet` sekä `SelectionControlPanel`), `text_encoding_helper.dart`, `pdf_metadata_channel.dart`, `voice_service.dart`, `screen_wake_helper.dart`, `permission_helper.dart`.
 - `lib/view/`
-  - `list_book_page.dart` — Kirjahylly, suodattimet, kokoelmat, `WidgetsBindingObserver` (`resumed`-synkronointi) ja asetukset.
-  - `book_search_page.dart` — Erillinen moniehdollinen metatietohakusivu.
+  - `list_book_page.dart` — Kirjahylly, responsiivinen 1-/2-rivinen AppBar (kapealla näytöllä kokoelmavalinta omalla rivillä), suodattimet, `WidgetsBindingObserver` (`resumed`-synkronointi), `/Books/read_books.json`-synkronointi, tooltipit ja asetukset.
+  - `collections_page.dart` — Kokoelmien hallintasivu (luonti/muokkaus/poisto, monivalintapoisto kokoelmasta ilman kirjatiedoston poistoa).
+  - `book_search_page.dart` — Erillinen moniehdollinen metatietohakusivu (*"Hae"*), duplikaattihaku, Poistetut kirjat -näkymä (`/Books/user_deleted_books.json`) ja `/Books/read_books.json`-vientipainike.
   - `book_item_dialogs.dart` — Jaetut dialogit kirjan metatietojen muokkaukseen ja kirjan poiston vahvistukseen (`ListBookPage` + `BookSearchPage`).
-  - `epub_page.dart` — EPUB-lukuruutu (1 tai 2 näkymää, koko näyttö, TTS-ankkurikeskitys, sisällysluettelo pienoiskuvilla).
-  - `pdf_page.dart` — PDF-lukuruutu (`pdfrx`, 1 tai 2 näkymää, koko näyttö, koordinaattipohjainen sanakorostus, sisällysluettelo pienoiskuvilla).
+  - `epub_page.dart` — EPUB-lukuruutu (1 tai 2 näkymää, koko näyttö, TTS-ankkurikeskitys, `_selectionPanelDismissed`-tila alavalikon sulkemiseen maalausta poistamatta, sisällysluettelo pienoiskuvilla).
+  - `pdf_page.dart` — PDF-lukuruutu (`pdfrx`, 1 tai 2 näkymää, koko näyttö, koordinaattipohjainen sanakorostus, zoomauksen säilytys `_userTtsZoom1`/`_userTtsZoom2` ja riviseurannan pito zoomauseleiden jälkeen, `_selectionPanelDismissed`, sisällysluettelo pienoiskuvilla).
   - `toc_page_thumbnail_strip.dart` — 6 sivun 2-rivinen pienoissivunäkymä ja synkronoitu vaakaslideri.
   - `local_file_picker_page.dart` — Paikallinen tiedosto- ja kansiovalitsin.
 
@@ -51,6 +52,9 @@ Tämä dokumentti kuvaa **fepubreader**-sovelluksen keskeisen rakenteen, tietovi
    - Lukukohdat ja TTS-kohdat luetaan ja tallennetaan `SharedPreferences`-muistiin + `kirja_indeksi.json`-tiedostoon (`calibre_metadata.json`-tiedostoa ei käytetä lukemisen aikana tai kirjasta poistuttaessa).
 3. **Kirjaston tyhjennys (`tyhjennaKirjakansio`):**
    - Kasvattaa `_scanEpoch`-sukupolvilaskuria (keskeyttää mahdollisen taustaskannauksen), poistaa kaikki tiedostot `/Books`-kansiosta (mukaan lukien `calibre_metadata.json` sekä suoraluvussa että SAF:ssa), poistaa `kirja_indeksi.json`:n (sekä mahdollisen vanhan `documents`-migraatiokopion) ja kansikuvat sekä lähettää välittömästi tyhjän `BookScanEvent`-tapahtuman.
+4. **Poistetut kirjat ja lukutietojen vaihto (`/Books/*.json`):**
+   - Käyttäjän poistamat kirjat (`isDeletedByUser == true`) säilytetään kaikissa `_saveIndex`-haaroissa (mukaan lukien tyhjä `/Books` ja `toScan.isEmpty`) sekä peilataan `/Books/user_deleted_books.json`-tiedostoon. Ainoastaan `permanentlyDeleteMetadata` poistaa metatiedon indeksistä ja `user_deleted_books.json`:sta.
+   - `/Books/read_books.json` kirjoitetaan päivitysikonista ja sovelluksesta poistuttaessa; käynnistyksessä tiedostosta päivitetään paikalliset lukukohdat, jos aikaleima on uudempi ja sivu suurempi tai paikallinen lukukohta puuttuu.
 
 ---
 

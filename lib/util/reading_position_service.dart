@@ -209,6 +209,18 @@ class ReadingPositionService {
 
   /// Writes the reading position to disk (SharedPreferences + kirja_indeksi.json)
   /// ONLY WHEN LEAVING THE BOOK or when the app moves to the background.
+  static Future<void>? _activeSaveFuture;
+
+  /// Waits for any in-flight `saveToDisk()` call (for example started inside a
+  /// reader page's `dispose()`) to finish writing both SharedPreferences and
+  /// `kirja_indeksi.json`.
+  static Future<void> waitForPendingSaves() async {
+    final pending = _activeSaveFuture;
+    if (pending != null) {
+      await pending;
+    }
+  }
+
   static Future<void> saveToDisk({
     String? bookPath,
     int? pageNumber,
@@ -224,7 +236,10 @@ class ReadingPositionService {
       );
     }
 
-    if (_cachedPosition == null || !_hasUnsavedChanges) return;
+    if (_cachedPosition == null || !_hasUnsavedChanges) {
+      await waitForPendingSaves();
+      return;
+    }
 
     final pos = _cachedPosition!;
     final path = pos.bookPath;
@@ -235,30 +250,46 @@ class ReadingPositionService {
 
     _hasUnsavedChanges = false;
 
-    // 1. Write to SharedPreferences
+    final previous = _activeSaveFuture;
+    final future = () async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {}
+      }
+      // 1. Write to SharedPreferences
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final key = _hashPath(path);
+
+        await prefs.setInt('readpos_page_$key', page);
+        await prefs.setDouble('readpos_scroll_$key', ratio);
+        await prefs.setInt('readpos_time_$key', now);
+
+        await prefs.setString('viimeksi_luettu_polku', path);
+        await prefs.setInt('viimeksi_luettu_sivu', page);
+        await prefs.setDouble('viimeksi_luettu_offset', ratio);
+        await prefs.setBool('viimeksi_luettu_olipdf', wasPdf);
+        await prefs.setInt('viimeksi_luettu_aikaleima', now);
+      } catch (_) {}
+
+      // 2. Update the bookshelf's kirja_indeksi.json on disk
+      try {
+        await IndexedBookScanner.updateReadingStatus(
+          path,
+          page,
+          scrollRatio: ratio,
+        );
+      } catch (_) {}
+    }();
+    _activeSaveFuture = future;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final key = _hashPath(path);
-
-      await prefs.setInt('readpos_page_$key', page);
-      await prefs.setDouble('readpos_scroll_$key', ratio);
-      await prefs.setInt('readpos_time_$key', now);
-
-      await prefs.setString('viimeksi_luettu_polku', path);
-      await prefs.setInt('viimeksi_luettu_sivu', page);
-      await prefs.setDouble('viimeksi_luettu_offset', ratio);
-      await prefs.setBool('viimeksi_luettu_olipdf', wasPdf);
-      await prefs.setInt('viimeksi_luettu_aikaleima', now);
-    } catch (_) {}
-
-    // 2. Update the bookshelf's kirja_indeksi.json on disk
-    try {
-      await IndexedBookScanner.updateReadingStatus(
-        path,
-        page,
-        scrollRatio: ratio,
-      );
-    } catch (_) {}
+      await future;
+    } finally {
+      if (identical(_activeSaveFuture, future)) {
+        _activeSaveFuture = null;
+      }
+    }
   }
 
   /// Flushes the in-memory state and writes to disk immediately on exit.

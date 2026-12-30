@@ -429,7 +429,7 @@ class _LocalFilePickerPageState extends State<LocalFilePickerPage> {
                                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                               ),
                               Text(
-                                '${_bookFiles.length} kirjaa (.pdf, .epub) tässä kansiossa',
+                                '${_bookFiles.length} kirjaa (.pdf, .epub, .mobi) tässä kansiossa',
                                 style: TextStyle(fontSize: 11, color: Colors.blue.shade700),
                               ),
                             ],
